@@ -1,0 +1,62 @@
+# Tianzheng TDbDimension2 (DXF `TCH_DIMENSION2`) — v9 / s16 wire format.
+# TDbDimension2::dwgInFields 0x22af40, v==2 branch (v > 1, 0x22afc4).
+# Verified on 9/9 bodies of out/v9_body_t1 (main 168..296 bits + text 4700..8900 bits).
+
+schema = 1
+class = "TCH_DIMENSION2"
+variant = "v9"
+dxf_name = "TCH_DIMENSION2"
+cpp_name = "TDbDimension2"
+app = "TArch"
+status = "confirmed"
+versions = ["1027v9"]
+notes = "v9/s16 (TDbDimension2 v=2); u1f8 gates 4 sub-lists; 9/9 bodies exact main+text"
+fields = [
+  # ── TEntityBase 0x421340 v==9 ──────────────────────────────────────────────
+  { name = "eb_version", type = "u8", reader = "rc", doc = "9" },
+  { name = "eb_s", type = "u8", reader = "rc", doc = "16" },
+  { name = "eb_d1", type = "f64", reader = "sv", doc = "100.0 / 150.0 (drawing scale)" },
+  { name = "eb_d2", type = "f64", reader = "sv", doc = "0.0" },
+  { name = "eb_flag", type = "u8", reader = "sv", doc = "0" },
+  { name = "eb_list1_cnt", type = "u8", reader = "sv", if = "eb_flag & 1 != 0", doc = "handle-list-1 entries" },
+  { name = "eb_list2_cnt", type = "u8", reader = "sv", if = "eb_flag & 2 != 0", doc = "handle-list-2 entries" },
+  { name = "fields_count", type = "i32", reader = "bl", doc = "TEntityFields count (0 in sample)" },
+  { name = "field_items", type = "group", reader = "group", repeat = "fields_count", fields = [
+      { name = "name", type = "string", reader = "stu" },
+      { name = "tag", type = "i16", reader = "bs" },
+      { name = "v_bool", type = "bool", reader = "bit", if = "tag == 0" },
+      { name = "v_i8", type = "u8", reader = "rc", if = "tag == 1 || tag == 2" },
+      { name = "v_u8", type = "u8", reader = "rc", if = "tag == 3" },
+      { name = "v_i16", type = "i16", reader = "bs", if = "tag == 4" },
+      { name = "v_u16", type = "u16", reader = "bs", if = "tag == 5" },
+      { name = "v_i32", type = "i32", reader = "bl", if = "tag == 6 || tag == 7" },
+      { name = "v_str", type = "string", reader = "stu", if = "tag == 101" },
+      { name = "v_f64", type = "f64", reader = "bd", if = "tag == 200" },
+    ] },
+  { name = "xd_begin", type = "string", reader = "stu", doc = "TDbXDataMap::Read sentinel (empty map only)" },
+  { name = "xd_end", type = "string", reader = "stu" },
+  { name = "eb_tail", type = "string", reader = "stu", doc = "+0x110 GUID string" },
+  # ── TDbDimension2::dwgInFields 0x22af40, v==2 ──────────────────────────────
+  { name = "v", type = "u8", reader = "rc", doc = "2" },
+  { name = "s", type = "u8", reader = "rc", doc = "16" },
+  { name = "pt130", type = "point3", reader = "bd", doc = "+0x130" },
+  { name = "d148", type = "f64", reader = "sv", doc = "+0x148 (rotation 4.712 sample)" },
+  { name = "d150", type = "f64", reader = "sv", doc = "+0x150" },
+  { name = "n170", type = "u16", reader = "sv", doc = "+0x170 list count" },
+  { name = "list170", type = "f64", reader = "sv", repeat = "n170", doc = "+0x170 doubles (dimension geometry)" },
+  { name = "u1f8", type = "u16", reader = "sv", doc = "+0x1f8 flag word (0x80 / 0x82 in sample)" },
+  { name = "n1b0", type = "u16", reader = "sv", if = "u1f8 & 2 != 0", doc = "+0x1b0 list count" },
+  { name = "list1b0", type = "group", reader = "group", repeat = "n1b0", if = "u1f8 & 2 != 0", fields = [
+      { name = "tag", type = "u16", reader = "sv" },
+      { name = "pt", type = "point2", reader = "rd", doc = "0x42f480 -> slot 0x198 = 2×RD raw coordinates" },
+    ] },
+  { name = "n200", type = "u16", reader = "sv", if = "u1f8 & 4 != 0", doc = "+0x200 list count" },
+  { name = "list200", type = "group", reader = "group", repeat = "n200", if = "u1f8 & 4 != 0", fields = [
+      { name = "tag", type = "u16", reader = "sv" },
+      { name = "text", type = "string", reader = "stu" },
+    ] },
+  { name = "d158", type = "f64", reader = "sv", if = "u1f8 & 16 != 0", doc = "+0x158 (sub_225d90 = bit4)" },
+  { name = "d160", type = "f64", reader = "sv", if = "u1f8 & 16 != 0", doc = "+0x160" },
+  { name = "n240", type = "u16", reader = "sv", if = "u1f8 & 128 != 0", doc = "+0x240 list count (bit7)" },
+  { name = "list240", type = "f64", reader = "sv", repeat = "n240", if = "u1f8 & 128 != 0", doc = "+0x240 doubles" },
+]

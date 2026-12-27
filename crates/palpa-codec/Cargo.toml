@@ -1,0 +1,14 @@
+[package]
+name = "palpa-codec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Schema-driven bit codec for Tianzheng custom DWG objects"
+
+[dependencies]
+palpa-schema.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+palpa-schema.workspace = true

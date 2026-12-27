@@ -1,0 +1,69 @@
+# Tianzheng TDbWall (DXF `TCH_WALL`) — class body, R2013 (AC1027).
+#
+# Field order from `TDbWall::dwgInFields` @0x186480, v=10 branch (0x186ec2) —
+# all 134 sample-01 walls are v=10:
+#   TDbEntity::dwgInFields → TEntityBase (86-bit prefix)
+#   v = readUInt8 (10)
+#   readBytes(85) → 0x55-byte obfuscated blob (raw 680 bits; still encrypted here —
+#     the DSL has no transform, so the schema keeps it as `blob_raw`):
+#       deobfuscate in place with rol4(byte) ^ blob[0] (4 groups × 22 bytes, the last
+#       byte of each group nibble-swapped before the xor; blob[0] & 0x0f == 0xa):
+#         +0x150/+0x158/+0x160  end point (x, y, z)        [blob offsets 1, 9, 17]
+#         +0x138/+0x140/+0x148  start point (x, y, z = 0)  [blob offsets 25, 33, 41]
+#         +0x180 dword flags                               [blob offset 0x39]
+#         +0x1a0 double height 3000.0                      [blob offset 0x3d]
+#         +0x198 double right offset, +0x190 double left   [blob offsets 0x45, 0x4d]
+#     See tools/arx/sim_wall.py (134/134 exact fit) for the decoded values.
+#   u8 → +0x17c; [if +0x180 & 0x10: poly2D branch — never set in sample 01]
+#   u16 → +0x2d8 handle-list count (n×SoftPointer in handle stream)
+#   u8 → +0x178 enum (40 / 20 / 10), u8 → +0x318 handle-list count
+#   double → +0x188 (80.08 in every sample record)
+#   v>3: 4×double → +0x1a8/+0x1b0/+0x1b8/+0x1c0
+#   v>4: 4 HardPointer + 2 SoftPointer (handle stream only)
+#   v>5: u8 +0x210 handle count, bool +0x2c0, String +0x2c8 (text stream), double +0x2d0
+#   v>8: 2 SoftPointer (handle stream), u8 +0x390 handle count
+#
+# DSL gaps (docs/ARX-REPORT.md §6.6):
+#   * The +0x180 flag lives inside `blob_raw`, so `if (+0x180 & 0x10)` cannot be
+#     expressed — the poly2D branch is omitted (not taken by any sample record).
+#   * `if` has no bitwise `&`: the eb_flag list guards are written against the
+#     observed flag values (0 or 3).
+#   * Handle-stream reads do not consume main bits and are not modelled.
+#
+# Python mirror of palpa-codec (tools/arx/schema_check.py): 134/134 equal, every
+# record consumes all of its 909 main bits. `palpa verify` to be re-run with Rust.
+
+schema = 1
+class = "TCH_WALL"
+dxf_name = "TCH_WALL"
+cpp_name = "TDbWall"
+app = "TArch"
+status = "confirmed"
+versions = ["1027"]
+notes = "ARX TDbWall::dwgInFields 0x186480 v=10; 85-byte blob kept opaque (deobfuscation is in tools/arx/sim_wall.py); 134/134 bodies, 909/909 main bits"
+fields = [
+  # ── TEntityBase::DwgInFields ───────────────────────────────────────────────
+  { name = "eb_version", type = "u8", reader = "rc", doc = "7 in all 134 records" },
+  { name = "eb_d1", type = "f64", reader = "bd", if = "eb_version > 1", doc = "100.0" },
+  { name = "eb_d2", type = "f64", reader = "bd", if = "eb_version > 2", doc = "0.0" },
+  { name = "eb_flag", type = "u8", reader = "rc", if = "eb_version > 3", doc = "3 in all 134" },
+  { name = "eb_list1", type = "u8", reader = "rc", if = "eb_flag == 1 || eb_flag == 3", doc = "raw 5 → 0 entries (v>6: n=(raw-5)&0xff); handles live in the handle stream" },
+  { name = "eb_list2", type = "u8", reader = "rc", if = "eb_flag == 2 || eb_flag == 3", doc = "raw 3 → 0 entries" },
+  { name = "fields_count", type = "i32", reader = "bl", if = "eb_version > 4", doc = "0 in all 134" },
+  # ── TDbWall::dwgInFields (0x186480), v=10 ─────────────────────────────────
+  { name = "v", type = "u8", reader = "rc", doc = "10 in all 134" },
+  { name = "blob_raw", type = "bytes", reader = "bytes", length = "85", doc = "readBytes(0x55): rol4^xor obfuscated blob → deobfuscated start/end/half-thickness/height/flags (see tools/arx/sim_wall.py)" },
+  { name = "u17c", type = "u8", reader = "rc", doc = "0 in all 134" },
+  { name = "n2d8", type = "u16", reader = "bs", doc = "+0x2d8 handle-count (0/1/2); handles are in the handle stream" },
+  { name = "enum178", type = "u8", reader = "rc", doc = "+0x178 enum: 40 / 20 / 10" },
+  { name = "n318", type = "u8", reader = "rc", doc = "+0x318 handle-count, 0 in all 134" },
+  { name = "d188", type = "f64", reader = "bd", doc = "+0x188; 80.08 in every sample record (same constant as TDbColumn +0x2b0)" },
+  { name = "d1a8", type = "f64", reader = "bd", if = "v > 3", doc = "+0x1a8; 0 / ±100 / 400 / 66.667 / 2400 …" },
+  { name = "d1b0", type = "f64", reader = "bd", if = "v > 3", doc = "+0x1b0" },
+  { name = "d1b8", type = "f64", reader = "bd", if = "v > 3", doc = "+0x1b8" },
+  { name = "d1c0", type = "f64", reader = "bd", if = "v > 3", doc = "+0x1c0" },
+  { name = "n210", type = "u8", reader = "rc", if = "v > 5", doc = "+0x210 handle-count, 0 in all 134" },
+  { name = "b2c0", type = "bool", reader = "bit", if = "v > 5", doc = "+0x2c0; false in all 134" },
+  { name = "d2d0", type = "f64", reader = "bd", if = "v > 5", doc = "+0x2d0; 0.0 in all 134" },
+  { name = "n390", type = "u8", reader = "rc", if = "v > 8", doc = "+0x390 handle-count, 0 in all 134" },
+]

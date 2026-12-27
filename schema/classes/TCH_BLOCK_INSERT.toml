@@ -1,0 +1,60 @@
+# Tianzheng TDbBlockInsert (DXF `TCH_BLOCK_INSERT`) — class body, R2013 (AC1027).
+#
+# ARX (tch_kernal.arx T20V8): TDbBlockInsert::dwgInFields
+#   (vtable ??_7TDbBlockInsert@@6BAcDbBlockReference@@@ slot 31 = 0x465be0)
+#   AcDbBlockReference fields (R2013, as in acadrust read_insert):
+#     insertion Point3d (3×BD); BB data_flags;
+#     scale: flags 0 or 2 → x = RD (raw double); y/z = DD(default x) for flag 0,
+#            y=z=x for flag 2; flag 1 → y/z = DD(default 1.0), x = 1.0;
+#            flag 3 → all 1.0; then rotation (BD), normal (3×BD);
+#     B has_attribs; if true Int32 owned_count.
+#   v = readUInt8 (≤4); u130 = readUInt8; [v≠1] HardPointerId +0x138 (handle stream)
+#   TEntityBase tail (0x421340): 86-bit prefix + TEntityFields
+#   filer status
+#
+# Evidence: 10 AC1027 records in out/s01/body (TCH_BLOCK_INSERT); tools/arx/sim_blockinsert.py
+# 10/10 exact fit.  All records: v=4, u130=0, data_flags ∈ {0,2}, has_attribs=false,
+# eb_version=7, fields_count=0.  Uses the `dd` reader (bit double with default).
+
+schema = 1
+class = "TCH_BLOCK_INSERT"
+dxf_name = "TCH_BLOCK_INSERT"
+cpp_name = "TDbBlockInsert"
+app = "TArch"
+status = "confirmed"
+versions = ["1027"]
+notes = "ARX TDbBlockInsert::dwgInFields 0x465be0; 10/10 s01 records; uses dd reader for scale y/z"
+fields = [
+  { name = "insert_pt", type = "point3", reader = "bd", doc = "AcDbBlockReference insertion point (3×BD)" },
+  { name = "data_flags", type = "u8", reader = "bb", doc = "2-bit scale/attrib mode: 0 or 2 in all 10" },
+  { name = "scale_x", type = "f64", reader = "rd", if = "data_flags == 0 || data_flags == 2", doc = "raw double RD" },
+  { name = "scale_y", type = "f64", reader = "dd", default = "scale_x", if = "data_flags == 0", doc = "DD default = scale_x" },
+  { name = "scale_z", type = "f64", reader = "dd", default = "scale_x", if = "data_flags == 0", doc = "DD default = scale_x" },
+  { name = "scale_y1", type = "f64", reader = "dd", default = 1.0, if = "data_flags == 1", doc = "DD default 1.0 (flag 1 path)" },
+  { name = "scale_z1", type = "f64", reader = "dd", default = 1.0, if = "data_flags == 1", doc = "DD default 1.0 (flag 1 path)" },
+  { name = "rotation", type = "f64", reader = "bd", doc = "rotation radians" },
+  { name = "normal", type = "point3", reader = "bd", doc = "extrusion (0,0,1)" },
+  { name = "has_attribs", type = "bool", reader = "bit", doc = "false in all 10" },
+  { name = "owned_count", type = "i32", reader = "bl", if = "has_attribs", doc = "attrib count when has_attribs" },
+  { name = "v", type = "u8", reader = "rc", doc = "4 in all 10" },
+  { name = "u130", type = "u8", reader = "rc", doc = "0 in all 10" },
+  # ── TEntityBase tail (0x421340); present because v>3 in all 10 records ──────
+  { name = "eb_version", type = "u8", reader = "rc", doc = "7 in all 10" },
+  { name = "eb_d1", type = "f64", reader = "bd", if = "eb_version > 1", doc = "100.0" },
+  { name = "eb_d2", type = "f64", reader = "bd", if = "eb_version > 2", doc = "0.0" },
+  { name = "eb_flag", type = "u8", reader = "rc", if = "eb_version > 3", doc = "1 (raw list1 count 5 → 0 entries) — value in sample" },
+  { name = "eb_list1", type = "u8", reader = "rc", if = "eb_flag == 1 || eb_flag == 3", doc = "raw count" },
+  { name = "eb_list2", type = "u8", reader = "rc", if = "eb_flag == 2 || eb_flag == 3", doc = "only when flag has bit 2" },
+  { name = "fields_count", type = "i32", reader = "bl", if = "eb_version > 4", doc = "0 in all 10" },
+  { name = "field_items", type = "group", reader = "group", repeat = "fields_count", if = "eb_version > 4", doc = "TEntityFields items (none in samples)", fields = [
+      { name = "tag", type = "i16", reader = "bs" },
+      { name = "v_bool", type = "bool", reader = "bit", if = "tag == 0" },
+      { name = "v_i8", type = "u8", reader = "rc", if = "tag == 1 || tag == 2" },
+      { name = "v_u8", type = "u8", reader = "rc", if = "tag == 3" },
+      { name = "v_i16", type = "i16", reader = "bs", if = "tag == 4" },
+      { name = "v_u16", type = "u16", reader = "bs", if = "tag == 5" },
+      { name = "v_i32", type = "i32", reader = "bl", if = "tag == 6" },
+      { name = "v_u32", type = "u32", reader = "bl", if = "tag == 7" },
+      { name = "v_f64", type = "f64", reader = "bd", if = "tag == 200" },
+    ] },
+]

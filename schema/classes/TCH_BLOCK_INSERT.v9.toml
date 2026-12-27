@@ -1,0 +1,56 @@
+# Tianzheng TDbBlockInsert (DXF `TCH_BLOCK_INSERT`) — v9 / s16 wire format.
+# TDbBlockInsert::dwgInFields 0x465be0: AcDbBlockReference fields first (raw,
+# unchanged from R2013), then v=4, u8 +0x130, then TEntityBase with v==9/s==16.
+# Verified on 10/10 bodies of out/v9_body_t1 (main 307..375 bits + text 2694 bits).
+
+schema = 1
+class = "TCH_BLOCK_INSERT"
+variant = "v9"
+dxf_name = "TCH_BLOCK_INSERT"
+cpp_name = "TDbBlockInsert"
+app = "TArch"
+status = "confirmed"
+versions = ["1027v9"]
+notes = "v9/s16: raw AcDbBlockReference block (insert/scale/rotation/normal/attribs) + v=4 + TEntityBase v=9; 10/10 bodies exact main+text"
+fields = [
+  # ── AcDbBlockReference (raw, R2013 path) ───────────────────────────────────
+  { name = "insert_pt", type = "point3", reader = "bd", doc = "AcDbBlockReference insertion point (3×BD)" },
+  { name = "data_flags", type = "u8", reader = "bb", doc = "2-bit scale/attrib mode: 0 or 2 in sample" },
+  { name = "scale_x", type = "f64", reader = "rd", if = "data_flags == 0 || data_flags == 2", doc = "raw double RD" },
+  { name = "scale_y", type = "f64", reader = "dd", default = "scale_x", if = "data_flags == 0", doc = "DD default = scale_x" },
+  { name = "scale_z", type = "f64", reader = "dd", default = "scale_x", if = "data_flags == 0", doc = "DD default = scale_x" },
+  { name = "scale_y1", type = "f64", reader = "dd", default = 1.0, if = "data_flags == 1", doc = "DD default 1.0 (flag 1 path)" },
+  { name = "scale_z1", type = "f64", reader = "dd", default = 1.0, if = "data_flags == 1", doc = "DD default 1.0 (flag 1 path)" },
+  { name = "rotation", type = "f64", reader = "bd", doc = "rotation radians" },
+  { name = "normal", type = "point3", reader = "bd", doc = "extrusion (0,0,1)" },
+  { name = "has_attribs", type = "bool", reader = "bit", doc = "false in sample" },
+  { name = "owned_count", type = "i32", reader = "bl", if = "has_attribs", doc = "attrib count when has_attribs" },
+  # ── TDbBlockInsert own fields ──────────────────────────────────────────────
+  { name = "v", type = "u8", reader = "rc", doc = "4 (≤4 checked)" },
+  { name = "u130", type = "u8", reader = "rc", doc = "+0x130; 0" },
+  # [v != 1] HardPointerId +0x138 (handle stream, not modelled)
+  # ── TEntityBase::DwgInFields 0x421340, v==9 (v>3) ──────────────────────────
+  { name = "eb_version", type = "u8", reader = "rc", doc = "9" },
+  { name = "eb_s", type = "u8", reader = "rc", doc = "16" },
+  { name = "eb_d1", type = "f64", reader = "sv", doc = "100.0" },
+  { name = "eb_d2", type = "f64", reader = "sv", doc = "0.0" },
+  { name = "eb_flag", type = "u8", reader = "sv", doc = "1 in all 10" },
+  { name = "eb_list1_cnt", type = "u8", reader = "sv", if = "eb_flag & 1 != 0", doc = "raw-5 handle-list-1 entries" },
+  { name = "eb_list2_cnt", type = "u8", reader = "sv", if = "eb_flag & 2 != 0", doc = "handle-list-2 entries" },
+  { name = "fields_count", type = "i32", reader = "bl", doc = "0 in all 10" },
+  { name = "field_items", type = "group", reader = "group", repeat = "fields_count", fields = [
+      { name = "name", type = "string", reader = "stu" },
+      { name = "tag", type = "i16", reader = "bs" },
+      { name = "v_bool", type = "bool", reader = "bit", if = "tag == 0" },
+      { name = "v_i8", type = "u8", reader = "rc", if = "tag == 1 || tag == 2" },
+      { name = "v_u8", type = "u8", reader = "rc", if = "tag == 3" },
+      { name = "v_i16", type = "i16", reader = "bs", if = "tag == 4" },
+      { name = "v_u16", type = "u16", reader = "bs", if = "tag == 5" },
+      { name = "v_i32", type = "i32", reader = "bl", if = "tag == 6 || tag == 7" },
+      { name = "v_str", type = "string", reader = "stu", if = "tag == 101" },
+      { name = "v_f64", type = "f64", reader = "bd", if = "tag == 200" },
+    ] },
+  { name = "xd_begin", type = "string", reader = "stu", doc = "TDbXDataMap::Read sentinel (empty map only)" },
+  { name = "xd_end", type = "string", reader = "stu" },
+  { name = "eb_tail", type = "string", reader = "stu", doc = "+0x110 GUID string" },
+]

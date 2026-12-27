@@ -1,0 +1,48 @@
+# Tianzheng TDbHandRail (DXF `TCH_HANDRAIL`) — class body, R2013 (AC1027).
+#
+# ARX (tch_kernal.arx T20V8):
+#   TDbHandRail::dwgInFields 0x3737b0 = base 0x29ee10 + own fields.
+#   base 0x29ee10: TDbEntity::dwgInFields (TEntityBase prefix) → base_v=readUInt8 (≤3)
+#                  [base_v>2: base_s=readUInt8]; SoftPointerId → +0x130 (handle stream)
+#   v = readUInt8 (≤3; samples v=2 → v≤2 path, no s byte)
+#   +0x138 UInt8 e138 (100 → also reads a HardPointerId, handle stream only)
+#   +0x148 TGGePoly2D: u8 pver, u16 npts, npts × (Point3d 3×BD + Double BD)
+#   +0x1e0 Double; [v>1] +0x1e8 Double; +0x1d8 Double; +0x13c UInt8; +0x1f0 UInt8
+#   filer status
+#
+# Evidence: 9 AC1027 records (f1/f2/f6), main bits rebuilt from filer tokens;
+# tools/arx/sim_misc.py t_db_handrail 9/9 exact fit.
+
+schema = 1
+class = "TCH_HANDRAIL"
+dxf_name = "TCH_HANDRAIL"
+cpp_name = "TDbHandRail"
+app = "TArch"
+status = "confirmed"
+versions = ["1027"]
+notes = "ARX TDbHandRail::dwgInFields 0x3737b0 (base 0x29ee10); 9/9 records (filer-reconstructed main bits)"
+fields = [
+  { name = "eb_version", type = "u8", reader = "rc", doc = "7 in all 9" },
+  { name = "eb_d1", type = "f64", reader = "bd", if = "eb_version > 1", doc = "100.0" },
+  { name = "eb_d2", type = "f64", reader = "bd", if = "eb_version > 2", doc = "0.0" },
+  { name = "eb_flag", type = "u8", reader = "rc", if = "eb_version > 3", doc = "1 in all 9" },
+  { name = "eb_list1", type = "u8", reader = "rc", if = "eb_flag == 1 || eb_flag == 3", doc = "raw count (5 → 0 entries)" },
+  { name = "eb_list2", type = "u8", reader = "rc", if = "eb_flag == 2 || eb_flag == 3", doc = "only when flag has bit 2" },
+  { name = "fields_count", type = "i32", reader = "bl", if = "eb_version > 4", doc = "0 in all 9" },
+  { name = "base_v", type = "u8", reader = "rc", doc = "0x29ee10 version; 2 in all 9" },
+  { name = "base_s", type = "u8", reader = "rc", if = "base_v > 2", doc = "sub-version byte (v≤2 path: absent)" },
+  { name = "v", type = "u8", reader = "rc", doc = "2 in all 9 (≤2 path, no s byte)" },
+  { name = "s", type = "u8", reader = "rc", if = "v > 2", doc = "sub-version of versioned helpers" },
+  { name = "e138", type = "u8", reader = "rc", doc = "+0x138 enum (100 → reads a HardPointerId, handle stream only)" },
+  { name = "pver", type = "u8", reader = "rc", doc = "polygon version (0x1b5950 argument)" },
+  { name = "npts", type = "u16", reader = "bs", doc = "vertex count" },
+  { name = "pts", type = "group", reader = "group", repeat = "npts", doc = "vertices: Point3d (3×BD) + Double (BD)", fields = [
+      { name = "pt", type = "point3", reader = "bd" },
+      { name = "d", type = "f64", reader = "bd" },
+    ] },
+  { name = "d1e0", type = "f64", reader = "bd", doc = "+0x1e0" },
+  { name = "d1e8", type = "f64", reader = "bd", if = "v > 1", doc = "+0x1e8" },
+  { name = "d1d8", type = "f64", reader = "bd", doc = "+0x1d8" },
+  { name = "u13c", type = "u8", reader = "rc", doc = "+0x13c" },
+  { name = "u1f0", type = "u8", reader = "rc", doc = "+0x1f0" },
+]

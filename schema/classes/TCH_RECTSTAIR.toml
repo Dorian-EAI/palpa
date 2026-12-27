@@ -1,0 +1,78 @@
+# Tianzheng TDbRectStair (DXF `TCH_RECTSTAIR`) — class body, R2013 (AC1027).
+#
+# ARX (tch_kernal.arx T20V8): TDbRectStair::dwgInFields 0x3ab520
+#   base 0x29ee10: TDbEntity::dwgInFields (TEntityBase prefix) → base_v=u8 (≤3)
+#                  [base_v>2: base_s=u8]; SoftPointerId → +0x130 (handle stream)
+#   v = readUInt8 (≤7; samples v=6 → v≤6 path, no s byte)
+#   +0x158 Point3d (3×BD), +0x170 Double, +0x138/+0x140/+0x148/+0x150 Double
+#   +0x178 UInt8, +0x179 UInt8, +0x180/+0x188 Double, +0x1a0/+0x1a1/+0x1a2 UInt8,
+#   +0x190/+0x198 Double
+#   [v>1] +0x1a4 UInt32 (BL), +0x1a8/+0x1b0/+0x1b8 Double,
+#         4×HardPointerId (+0x1c0..+0x1d8, handle stream)
+#   [v>2] +0x1e0/+0x1e8 Double, +0x1f0 UInt8
+#   [v>3] +0x1f8/+0x200/+0x208/+0x210/+0x218/+0x228/+0x220/+0x230/+0x238 Double,
+#         3×HardPointerId (+0x248,+0x258,+0x250, handle stream)
+#   [v>4] +0x240 UInt16 (BS)
+#   The v=7 path (s byte then the same fields unconditionally) shares this layout:
+#   every `v > k` guard is true for v=7.  v≤1/v=2/v=3/v=4 derived branches consume
+#   no bits.
+#
+# Evidence: 4 AC1027 records (f2.json), main bits rebuilt from filer tokens;
+# tools/arx/sim_misc.py t_db_rectstair 4/4 exact fit (1726/1790 bits).
+# Values (sample 0x24A7C8): pt158=(x,y,0), d138=175 (riser?), d140=270 (tread?),
+# d148=d150=1200, u178=u179=9 (step count?), d180=2500, d188=900,
+# d1a8=200, d1b0=d1b8=120, d208=787.5, d210=0.5236 (30°), d218=3.5, u240=9.
+
+schema = 1
+class = "TCH_RECTSTAIR"
+dxf_name = "TCH_RECTSTAIR"
+cpp_name = "TDbRectStair"
+app = "TArch"
+status = "confirmed"
+versions = ["1027"]
+notes = "ARX TDbRectStair::dwgInFields 0x3ab520 (base 0x29ee10); 4/4 records (v=6, filer-reconstructed main bits); supersedes the placeholder"
+fields = [
+  { name = "eb_version", type = "u8", reader = "rc", doc = "7 in all 4" },
+  { name = "eb_d1", type = "f64", reader = "bd", if = "eb_version > 1", doc = "100.0" },
+  { name = "eb_d2", type = "f64", reader = "bd", if = "eb_version > 2", doc = "0.0" },
+  { name = "eb_flag", type = "u8", reader = "rc", if = "eb_version > 3", doc = "1 in all 4" },
+  { name = "eb_list1", type = "u8", reader = "rc", if = "eb_flag == 1 || eb_flag == 3", doc = "raw count (5 → 0 entries)" },
+  { name = "eb_list2", type = "u8", reader = "rc", if = "eb_flag == 2 || eb_flag == 3", doc = "only when flag has bit 2" },
+  { name = "fields_count", type = "i32", reader = "bl", if = "eb_version > 4", doc = "0 in all 4" },
+  { name = "base_v", type = "u8", reader = "rc", doc = "0x29ee10 version; 2 in all 4" },
+  { name = "base_s", type = "u8", reader = "rc", if = "base_v > 2", doc = "sub-version byte (v≤2 path: absent)" },
+  { name = "v", type = "u8", reader = "rc", doc = "6 in all 4 (≤6 path)" },
+  { name = "s", type = "u8", reader = "rc", if = "v > 6", doc = "only v=7 path" },
+  { name = "pt158", type = "point3", reader = "bd", doc = "+0x158 Point3d (stair origin)" },
+  { name = "d170", type = "f64", reader = "bd", doc = "+0x170; 0.0 or 2π (rotation?)" },
+  { name = "d138", type = "f64", reader = "bd", doc = "+0x138; 175.0 (riser height?)" },
+  { name = "d140", type = "f64", reader = "bd", doc = "+0x140; 270.0 (tread depth?)" },
+  { name = "d148", type = "f64", reader = "bd", doc = "+0x148; 1200.0" },
+  { name = "d150", type = "f64", reader = "bd", doc = "+0x150; 1200.0" },
+  { name = "u178", type = "u8", reader = "rc", doc = "+0x178; 9" },
+  { name = "u179", type = "u8", reader = "rc", doc = "+0x179; 9" },
+  { name = "d180", type = "f64", reader = "bd", doc = "+0x180; 2500.0" },
+  { name = "d188", type = "f64", reader = "bd", doc = "+0x188; 900.0" },
+  { name = "u1a0", type = "u8", reader = "rc", doc = "+0x1a0; 1" },
+  { name = "u1a1", type = "u8", reader = "rc", doc = "+0x1a1; 0 or 1" },
+  { name = "u1a2", type = "u8", reader = "rc", doc = "+0x1a2; 2" },
+  { name = "d190", type = "f64", reader = "bd", doc = "+0x190; 60.0" },
+  { name = "d198", type = "f64", reader = "bd", doc = "+0x198; 0.0" },
+  { name = "u1a4", type = "u32", reader = "bl", if = "v > 1", doc = "+0x1a4; 394757 (flags)" },
+  { name = "d1a8", type = "f64", reader = "bd", if = "v > 1", doc = "+0x1a8; 200.0" },
+  { name = "d1b0", type = "f64", reader = "bd", if = "v > 1", doc = "+0x1b0; 120.0" },
+  { name = "d1b8", type = "f64", reader = "bd", if = "v > 1", doc = "+0x1b8; 120.0" },
+  { name = "d1e0", type = "f64", reader = "bd", if = "v > 2", doc = "+0x1e0; 562.9749" },
+  { name = "d1e8", type = "f64", reader = "bd", if = "v > 2", doc = "+0x1e8; 1012.0251" },
+  { name = "u1f0", type = "u8", reader = "rc", if = "v > 2", doc = "+0x1f0; 0" },
+  { name = "d1f8", type = "f64", reader = "bd", if = "v > 3", doc = "+0x1f8; 60.0" },
+  { name = "d200", type = "f64", reader = "bd", if = "v > 3", doc = "+0x200; 60.0" },
+  { name = "d208", type = "f64", reader = "bd", if = "v > 3", doc = "+0x208; 787.5" },
+  { name = "d210", type = "f64", reader = "bd", if = "v > 3", doc = "+0x210; 0.5235987755982988 (30°)" },
+  { name = "d218", type = "f64", reader = "bd", if = "v > 3", doc = "+0x218; 3.5" },
+  { name = "d228", type = "f64", reader = "bd", if = "v > 3", doc = "+0x228; 1200.0" },
+  { name = "d220", type = "f64", reader = "bd", if = "v > 3", doc = "+0x220; 1200.0" },
+  { name = "d230", type = "f64", reader = "bd", if = "v > 3", doc = "+0x230; 1200.0" },
+  { name = "d238", type = "f64", reader = "bd", if = "v > 3", doc = "+0x238; 1200.0" },
+  { name = "u240", type = "u16", reader = "bs", if = "v > 4", doc = "+0x240; 9" },
+]

@@ -1,0 +1,56 @@
+# Tianzheng TDbSymbArrow (DXF `TCH_ARROW`) — class body, R2013 (AC1027).
+#
+# ARX (tch_kernal.arx T20V8): TDbSymbArrow::dwgInFields 0x309980
+#   base 0x30c8f0: TDbEntity::dwgInFields (TEntityBase prefix) → base_v=u8 (≤4)
+#                  [base_v>3: base_s=u8]; +0x130 HardPointerId (handle stream);
+#                  +0x138 Double; [base_v>1] +0x140 Double, +0x148 HardPointerId;
+#                  [base_v>2] +0x150 UInt16 (BS)
+#   v = readUInt8 (≤6; samples v=5 → v≤5 path, no s byte)
+#   +0x158 UInt8 e158; +0x1f0 String (text stream, e.g. 上); +0x160 polygon (TGGePoly2D);
+#   [v>1] +0x210 Double; [v>2] +0x218 UInt8;
+#   [v>3] +0x220 Double, +0x228 Boolean (1 bit), +0x230 String (text),
+#         +0x238 Point3d
+#   filer status
+#
+# Evidence: 27 AC1027 records (f1/f2/f4/f6), main bits rebuilt from filer tokens;
+# tools/arx/sim_misc.py t_db_symb_arrow 27/27 exact fit (619..1007 bits).
+
+schema = 1
+class = "TCH_ARROW"
+dxf_name = "TCH_ARROW"
+cpp_name = "TDbSymbArrow"
+app = "TArch"
+status = "confirmed"
+versions = ["1027"]
+notes = "ARX TDbSymbArrow::dwgInFields 0x309980 (base 0x30c8f0); 27/27 records (v=5, filer-reconstructed main bits)"
+fields = [
+  { name = "eb_version", type = "u8", reader = "rc", doc = "7 in all 27" },
+  { name = "eb_d1", type = "f64", reader = "bd", if = "eb_version > 1", doc = "100.0" },
+  { name = "eb_d2", type = "f64", reader = "bd", if = "eb_version > 2", doc = "0.0" },
+  { name = "eb_flag", type = "u8", reader = "rc", if = "eb_version > 3", doc = "0 in all 27" },
+  { name = "eb_list1", type = "u8", reader = "rc", if = "eb_flag == 1 || eb_flag == 3", doc = "not present (flag 0)" },
+  { name = "eb_list2", type = "u8", reader = "rc", if = "eb_flag == 2 || eb_flag == 3", doc = "not present (flag 0)" },
+  { name = "fields_count", type = "i32", reader = "bl", if = "eb_version > 4", doc = "0 in all 27" },
+  { name = "base_v", type = "u8", reader = "rc", doc = "0x30c8f0 version; 3 in all 27" },
+  { name = "base_s", type = "u8", reader = "rc", if = "base_v > 3", doc = "sub-version byte (v>3 path)" },
+  { name = "base_d138", type = "f64", reader = "bd", doc = "+0x138; 3.5" },
+  { name = "base_d140", type = "f64", reader = "bd", if = "base_v > 1", doc = "+0x140; 0.0" },
+  { name = "base_u150", type = "u16", reader = "bs", if = "base_v > 2", doc = "+0x150; 7" },
+  { name = "v", type = "u8", reader = "rc", doc = "5 in all 27 (≤5 path)" },
+  { name = "s", type = "u8", reader = "rc", if = "v > 5", doc = "only v=6 path" },
+  { name = "e158", type = "u8", reader = "rc", doc = "+0x158 arrow type enum" },
+  { name = "pt", type = "point3", reader = "bd", doc = "+0x1f8 Point3d (first copy of readPoint3d)" },
+  { name = "poly160", type = "group", reader = "group", doc = "+0x160 TGGePoly2D: u8 ver, u16 n, n×(2×RD point, BD d)", fields = [
+      { name = "pver", type = "u8", reader = "rc" },
+      { name = "npts", type = "u16", reader = "bs" },
+      { name = "pts", type = "group", reader = "group", repeat = "npts", fields = [
+          { name = "xy", type = "point2", reader = "rd" },
+          { name = "d", type = "f64", reader = "bd" },
+        ] },
+    ] },
+  { name = "d210", type = "f64", reader = "bd", if = "v > 1", doc = "+0x210; 3.0" },
+  { name = "e218", type = "u8", reader = "rc", if = "v > 2", doc = "+0x218; 0" },
+  { name = "d220", type = "f64", reader = "bd", if = "v > 3", doc = "+0x220; −1000.0" },
+  { name = "b228", type = "bool", reader = "bit", if = "v > 3", doc = "+0x228 Boolean (1 bit); false" },
+  { name = "pt2", type = "point3", reader = "bd", if = "v > 3", doc = "+0x238 Point3d (second point; +0x230 text is text-stream only)" },
+]

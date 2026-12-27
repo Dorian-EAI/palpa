@@ -1,0 +1,19 @@
+[package]
+name = "palpa-cad"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CAD substrate for Palpa: layers, blocks, transforms, entities (via cadcraft-doc)"
+
+[features]
+default = []
+# File I/O via cadcraft-io: DXF read/write and PNG/SVG/PDF preview. Off by
+# default so the substrate stays a data kernel; the CLI turns it on.
+io = ["dep:cadcraft-io", "dep:cadcraft-render"]
+
+[dependencies]
+acadrust = { workspace = true }
+cadcraft-doc = "1.4.7"
+cadcraft-geom = "1.4.7"
+cadcraft-io = { version = "1.4.7", optional = true }
+cadcraft-render = { version = "1.4.7", optional = true }

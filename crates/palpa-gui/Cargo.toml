@@ -1,0 +1,23 @@
+[package]
+name = "palpa-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Palpa desktop window: hosts the CADCraft egui front end over a Palpa-bridged drawing"
+
+[dependencies]
+acadrust.workspace = true
+palpa-cad = { workspace = true, features = ["io"] }
+palpa-dwg.workspace = true
+palpa-codec.workspace = true
+palpa-schema.workspace = true
+serde_json.workspace = true
+eframe = { version = "0.36", default-features = true }
+cadcraft-engine = "1.4.7"
+cadcraft-ui-egui = "1.4.7"
+# Window icon: the logo ships as PNG bytes, decoded once into `egui::IconData`.
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[[bin]]
+name = "palpa-gui"
+path = "src/main.rs"

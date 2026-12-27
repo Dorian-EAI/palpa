@@ -1,0 +1,111 @@
+# Tianzheng TDbConfig (DXF `TCH_DBCONFIG`) — v9 body (AC1027 saved by AC2024 + T20V8).
+# TDbConfig::dwgInFields 0x1ede70 (vtable ??_7TDbConfig@@6B@, non-entity, no TEntityBase).
+# Unlike the entity classes, TDbConfig v=11 reads raw filer calls only (no `s`
+# byte / no versioned helpers); strings come from the text stream (stu).
+# Verified on the single TCH_DBCONFIG body of out/v9_body_t1 (main 2109 bits + text 1968 bits).
+
+schema = 1
+class = "TCH_DBCONFIG"
+variant = "v9"
+dxf_name = "TCH_DBCONFIG"
+cpp_name = "TDbConfig"
+app = "TArch"
+status = "confirmed"
+versions = ["1027v9"]
+notes = "v9 body TDbConfig v=11 (raw filer + text-stream strings): 1/1 body exact main+text"
+fields = [
+  { name = "v", type = "u8", reader = "rc", doc = "11 (≤11 checked)" },
+  { name = "d20", type = "f64", reader = "bd", doc = "+0x20; 100.0 (drawing scale)" },
+  { name = "d28", type = "f64", reader = "bd", doc = "+0x28; 3000.0 (storey height?)" },
+  { name = "u30", type = "u16", reader = "bs", doc = "+0x30; 3" },
+  { name = "e32", type = "u8", reader = "rc", doc = "+0x32" },
+  { name = "e33", type = "u8", reader = "rc", doc = "+0x33" },
+  { name = "e34", type = "u8", reader = "rc", doc = "+0x34" },
+  { name = "e35", type = "u8", reader = "rc", doc = "+0x35" },
+  { name = "d38", type = "f64", reader = "bd", doc = "+0x38; 0.4" },
+  { name = "d40", type = "f64", reader = "bd", doc = "+0x40" },
+  { name = "e48", type = "u8", reader = "rc", doc = "+0x48" },
+  { name = "e49", type = "u8", reader = "rc", doc = "+0x49" },
+  { name = "u4c", type = "u32", reader = "bl", if = "v > 3", doc = "+0x4c UInt32 (BL)" },
+  { name = "d50", type = "f64", reader = "bd", if = "v > 3", doc = "+0x50" },
+  { name = "d58", type = "f64", reader = "bd", if = "v > 3", doc = "+0x58; 100.0" },
+  # 12 text-stream strings (+0x60..+0xd8) then 12 doubles
+  { name = "s60", type = "string", reader = "stu", if = "v > 3", doc = "+0x60" },
+  { name = "s68", type = "string", reader = "stu", if = "v > 3", doc = "+0x68" },
+  { name = "s80", type = "string", reader = "stu", if = "v > 3", doc = "+0x80" },
+  { name = "s88", type = "string", reader = "stu", if = "v > 3", doc = "+0x88" },
+  { name = "s90", type = "string", reader = "stu", if = "v > 3", doc = "+0x90" },
+  { name = "s98", type = "string", reader = "stu", if = "v > 3", doc = "+0x98" },
+  { name = "sa0", type = "string", reader = "stu", if = "v > 3", doc = "+0xa0" },
+  { name = "sa8", type = "string", reader = "stu", if = "v > 3", doc = "+0xa8" },
+  { name = "sc0", type = "string", reader = "stu", if = "v > 3", doc = "+0xc0" },
+  { name = "sc8", type = "string", reader = "stu", if = "v > 3", doc = "+0xc8" },
+  { name = "sd0", type = "string", reader = "stu", if = "v > 3", doc = "+0xd0" },
+  { name = "sd8", type = "string", reader = "stu", if = "v > 3", doc = "+0xd8" },
+  { name = "d_e0", type = "f64", reader = "bd", if = "v > 3", doc = "+0xe0; 0.2" },
+  { name = "d_e8", type = "f64", reader = "bd", if = "v > 3", doc = "+0xe8; 0.4" },
+  { name = "d_100", type = "f64", reader = "bd", if = "v > 3", doc = "+0x100; 0.4" },
+  { name = "d_108", type = "f64", reader = "bd", if = "v > 3", doc = "+0x108; 0.4" },
+  { name = "d_110", type = "f64", reader = "bd", if = "v > 3", doc = "+0x110; 0.4" },
+  { name = "d_118", type = "f64", reader = "bd", if = "v > 3", doc = "+0x118; 0.4" },
+  { name = "d_120", type = "f64", reader = "bd", if = "v > 3", doc = "+0x120; 0.25" },
+  { name = "d_128", type = "f64", reader = "bd", if = "v > 3", doc = "+0x128; 0.5" },
+  { name = "d_140", type = "f64", reader = "bd", if = "v > 3", doc = "+0x140; 0.5" },
+  { name = "d_148", type = "f64", reader = "bd", if = "v > 3", doc = "+0x148; 0.5" },
+  { name = "d_150", type = "f64", reader = "bd", if = "v > 3", doc = "+0x150; 0.5" },
+  { name = "d_158", type = "f64", reader = "bd", if = "v > 3", doc = "+0x158; 0.5" },
+  # [v > 4] 2 × HardPointerId (+0x1d0,+0x1d8) — handle stream
+  { name = "s1e0", type = "string", reader = "stu", if = "v > 5", doc = "+0x1e0" },
+  { name = "s1e8", type = "string", reader = "stu", if = "v > 5", doc = "+0x1e8; 'TArch'" },
+  { name = "s70", type = "string", reader = "stu", if = "v > 5", doc = "+0x70" },
+  { name = "sb0", type = "string", reader = "stu", if = "v > 5", doc = "+0xb0" },
+  { name = "df0", type = "f64", reader = "bd", if = "v > 5", doc = "+0xf0; 0.4" },
+  { name = "d130", type = "f64", reader = "bd", if = "v > 5", doc = "+0x130; 0.5" },
+  { name = "s78", type = "string", reader = "stu", if = "v > 5", doc = "+0x78" },
+  { name = "sb8", type = "string", reader = "stu", if = "v > 5", doc = "+0xb8" },
+  { name = "df8", type = "f64", reader = "bd", if = "v > 5", doc = "+0xf8; 0.4" },
+  { name = "d138", type = "f64", reader = "bd", if = "v > 5", doc = "+0x138; 0.5" },
+  { name = "b160", type = "bool", reader = "bit", if = "v > 5", doc = "+0x160 Boolean (1 bit)" },
+  { name = "b164", type = "bool", reader = "bit", if = "v > 5", doc = "+0x164" },
+  { name = "b168", type = "bool", reader = "bit", if = "v > 5", doc = "+0x168" },
+  { name = "b16c", type = "bool", reader = "bit", if = "v > 5", doc = "+0x16c" },
+  { name = "b170", type = "bool", reader = "bit", if = "v > 5", doc = "+0x170" },
+  { name = "b174", type = "bool", reader = "bit", if = "v > 5", doc = "+0x174" },
+  { name = "b178", type = "bool", reader = "bit", if = "v > 5", doc = "+0x178" },
+  { name = "b17c", type = "bool", reader = "bit", if = "v > 5", doc = "+0x17c" },
+  # [v > 5] 8 × HardPointerId (+0x180..+0x1b8) — handle stream
+  { name = "u1c0", type = "u16", reader = "bs", if = "v > 5", doc = "+0x1c0; 256" },
+  { name = "u1c2", type = "u16", reader = "bs", if = "v > 5", doc = "+0x1c2; 256" },
+  { name = "u1c4", type = "u16", reader = "bs", if = "v > 5", doc = "+0x1c4; 256" },
+  { name = "u1c6", type = "u16", reader = "bs", if = "v > 5", doc = "+0x1c6; 256" },
+  { name = "u1c8", type = "u16", reader = "bs", if = "v > 5", doc = "+0x1c8" },
+  { name = "u1ca", type = "u16", reader = "bs", if = "v > 5", doc = "+0x1ca" },
+  { name = "u1cc", type = "u16", reader = "bs", if = "v > 5", doc = "+0x1cc" },
+  { name = "u1ce", type = "u16", reader = "bs", if = "v > 5", doc = "+0x1ce" },
+  { name = "d1f0", type = "f64", reader = "bd", if = "v > 6", doc = "+0x1f0; 0.3" },
+  { name = "e1f8", type = "u8", reader = "rc", if = "v > 6", doc = "+0x1f8; 2" },
+  { name = "d200", type = "f64", reader = "bd", if = "v > 6", doc = "+0x200; 0.6" },
+  { name = "e208", type = "u8", reader = "rc", if = "v > 6", doc = "+0x208" },
+  { name = "d210", type = "f64", reader = "bd", if = "v > 6", doc = "+0x210; 3.0" },
+  { name = "d218", type = "f64", reader = "bd", if = "v > 6", doc = "+0x218; 0.75" },
+  { name = "d220", type = "f64", reader = "bd", if = "v > 6", doc = "+0x220" },
+  { name = "fields_count", type = "i32", reader = "bl", if = "v > 7", doc = "TEntityFields::DwgIn(this+0x228) count; 13 in sample" },
+  { name = "field_items", type = "group", reader = "group", repeat = "fields_count", if = "v > 7", doc = "names in text stream; e.g. 凸窗加保温, 单行文字样式, 轴号字高系数", fields = [
+      { name = "name", type = "string", reader = "stu" },
+      { name = "tag", type = "i16", reader = "bs" },
+      { name = "v_bool", type = "bool", reader = "bit", if = "tag == 0" },
+      { name = "v_i8", type = "u8", reader = "rc", if = "tag == 1 || tag == 2" },
+      { name = "v_u8", type = "u8", reader = "rc", if = "tag == 3" },
+      { name = "v_i16", type = "i16", reader = "bs", if = "tag == 4" },
+      { name = "v_u16", type = "u16", reader = "bs", if = "tag == 5" },
+      { name = "v_i32", type = "i32", reader = "bl", if = "tag == 6 || tag == 7" },
+      { name = "v_str", type = "string", reader = "stu", if = "tag == 101" },
+      { name = "v_f64", type = "f64", reader = "bd", if = "tag == 200" },
+    ] },
+  { name = "e258", type = "u8", reader = "rc", if = "v > 10", doc = "+0x258; 1" },
+  { name = "e259", type = "u8", reader = "rc", if = "v > 10", doc = "+0x259; 1" },
+  { name = "b19", type = "bool", reader = "bit", if = "v > 9", doc = "+0x19 Boolean (slot 0x178)" },
+  { name = "b18", type = "bool", reader = "bit", if = "v > 9", doc = "+0x18 Boolean" },
+  { name = "b1a", type = "bool", reader = "bit", if = "v > 9", doc = "+0x1a Boolean" },
+  { name = "d260", type = "f64", reader = "bd", if = "v > 10", doc = "+0x260; 2.5" },
+]

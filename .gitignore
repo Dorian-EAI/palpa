@@ -1,0 +1,12 @@
+/target
+/tools/rea-rust
+/out
+*.bin
+!tests/fixtures/*.bin
+.DS_Store
+/PALPA-WIN
+/tools/bin
+/.workbuddy
+/.screenshots
+__pycache__/
+*.pyc

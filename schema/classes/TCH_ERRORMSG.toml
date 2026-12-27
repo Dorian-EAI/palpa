@@ -1,0 +1,46 @@
+# Tianzheng TDbPromptMark (DXF `TCH_ERRORMSG`) — class body, R2013 (AC1027).
+#
+# ARX (tch_kernal.arx T20V8): TDbPromptMark::dwgInFields 0x2a2720
+#   TDbEntity::dwgInFields → TEntityBase prefix
+#   v = readUInt8 (≤4; samples v=3)
+#   v≤3, v≠1 path (v∈{0,2,3}):
+#     +0x138 UInt32 (BL)       0
+#     +0x13c UInt8             0
+#     +0x130 String (text)     "重合的墙体"
+#     +0x140 HardPointerId     (handle stream)
+#     +0x148 Point2d (2×RD)    insertion point
+#     +0x160,+0x168,+0x170 Double (BD)  (40.0, 40.0, 0.0)
+#     [v>2] +0x178 UInt16 (BS)  (48208)
+#   v==1 path is a different layout (two Point3d + string) — not expressed here;
+#   all 8? no: both records of f6 are v=3.
+#   filer status
+#
+# Evidence: 2 AC1027 records (f6.json), main bits rebuilt from filer tokens;
+# tools/arx/sim_misc.py t_db_promptmark 2/2 exact fit (384 bits each).
+
+schema = 1
+class = "TCH_ERRORMSG"
+dxf_name = "TCH_ERRORMSG"
+cpp_name = "TDbPromptMark"
+app = "TArch"
+status = "confirmed"
+versions = ["1027"]
+notes = "ARX TDbPromptMark::dwgInFields 0x2a2720; 2/2 records (v=3, filer-reconstructed main bits), 384/384 bits; v==1 layout not expressed"
+fields = [
+  { name = "eb_version", type = "u8", reader = "rc", doc = "7 in both" },
+  { name = "eb_d1", type = "f64", reader = "bd", if = "eb_version > 1", doc = "100.0" },
+  { name = "eb_d2", type = "f64", reader = "bd", if = "eb_version > 2", doc = "0.0" },
+  { name = "eb_flag", type = "u8", reader = "rc", if = "eb_version > 3", doc = "0 in both" },
+  { name = "eb_list1", type = "u8", reader = "rc", if = "eb_flag == 1 || eb_flag == 3", doc = "not present (flag 0)" },
+  { name = "eb_list2", type = "u8", reader = "rc", if = "eb_flag == 2 || eb_flag == 3", doc = "not present (flag 0)" },
+  { name = "fields_count", type = "i32", reader = "bl", if = "eb_version > 4", doc = "0 in both" },
+  { name = "v", type = "u8", reader = "rc", doc = "3 in both" },
+  { name = "s", type = "u8", reader = "rc", if = "v > 3", doc = "only v==4 path" },
+  { name = "u138", type = "u32", reader = "bl", if = "v != 1", doc = "+0x138; 0 in both" },
+  { name = "e13c", type = "u8", reader = "rc", if = "v != 1", doc = "+0x13c; 0" },
+  { name = "pt148", type = "point2", reader = "rd", if = "v != 1", doc = "+0x148 Point2d (2×RD) insertion point (+0x130 message is text-stream only)" },
+  { name = "d160", type = "f64", reader = "bd", if = "v != 1", doc = "+0x160; 40.0" },
+  { name = "d168", type = "f64", reader = "bd", if = "v != 1", doc = "+0x168; 40.0" },
+  { name = "d170", type = "f64", reader = "bd", if = "v != 1", doc = "+0x170; 0.0" },
+  { name = "u178", type = "u16", reader = "bs", if = "v > 2", doc = "+0x178; 48208 in both" },
+]

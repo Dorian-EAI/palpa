@@ -1,0 +1,11 @@
+[package]
+name = "palpa-dwg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Extract Tianzheng (TArch) custom-class records from DWG files via acadrust"
+
+[dependencies]
+acadrust.workspace = true
+serde.workspace = true
+serde_json.workspace = true

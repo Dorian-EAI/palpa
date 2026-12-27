@@ -1,0 +1,76 @@
+# Tianzheng TDbWall (DXF `TCH_WALL`) — v9 / s16 wire format (AC1027 saved by
+# AutoCAD 2024 + 天正 T20V8). See docs/ARX-REPORT.md §6.13.
+#
+# TDbWall::dwgInFields 0x186480, v==12 branch (v > 0xB, 0x1864e9): the old
+# 0x55-byte obfuscated blob is gone — start/end points are raw Point3d
+# (0x42f490), everything numeric goes through `*_v(s)` helpers (sv readers).
+# Verified on 134/134 bodies of out/v9_body_t1 (main 238..302 bits + text 9158 bits).
+
+schema = 1
+class = "TCH_WALL"
+variant = "v9"
+dxf_name = "TCH_WALL"
+cpp_name = "TDbWall"
+app = "TArch"
+status = "confirmed"
+versions = ["1027v9"]
+notes = "v9/s16 (TDbWall v=12): plain versioned fields instead of the 0x55 blob; 134/134 bodies exact main+text"
+fields = [
+  # ── TEntityBase::DwgInFields 0x421340, v==9 branch ─────────────────────────
+  { name = "eb_version", type = "u8", reader = "rc", doc = "9" },
+  { name = "eb_s", type = "u8", reader = "rc", doc = "16" },
+  { name = "eb_d1", type = "f64", reader = "sv", doc = "100.0" },
+  { name = "eb_d2", type = "f64", reader = "sv", doc = "0.0" },
+  { name = "eb_flag", type = "u8", reader = "sv", doc = "3 in all 134" },
+  { name = "eb_list1_cnt", type = "u8", reader = "sv", if = "eb_flag & 1 != 0", doc = "raw-5 handle-list-1 entries (handles not modelled)" },
+  { name = "eb_list2_cnt", type = "u8", reader = "sv", if = "eb_flag & 2 != 0", doc = "raw-3 handle-list-2 entries" },
+  { name = "fields_count", type = "i32", reader = "bl", doc = "0 in all 134" },
+  { name = "field_items", type = "group", reader = "group", repeat = "fields_count", fields = [
+      { name = "name", type = "string", reader = "stu" },
+      { name = "tag", type = "i16", reader = "bs" },
+      { name = "v_bool", type = "bool", reader = "bit", if = "tag == 0" },
+      { name = "v_i8", type = "u8", reader = "rc", if = "tag == 1 || tag == 2" },
+      { name = "v_u8", type = "u8", reader = "rc", if = "tag == 3" },
+      { name = "v_i16", type = "i16", reader = "bs", if = "tag == 4" },
+      { name = "v_u16", type = "u16", reader = "bs", if = "tag == 5" },
+      { name = "v_i32", type = "i32", reader = "bl", if = "tag == 6 || tag == 7" },
+      { name = "v_str", type = "string", reader = "stu", if = "tag == 101" },
+      { name = "v_f64", type = "f64", reader = "bd", if = "tag == 200" },
+    ] },
+  { name = "xd_begin", type = "string", reader = "stu", doc = "TDbXDataMap::Read sentinel (empty map only)" },
+  { name = "xd_end", type = "string", reader = "stu" },
+  { name = "eb_tail", type = "string", reader = "stu", doc = "+0x110 GUID string" },
+  # ── TDbWall::dwgInFields 0x186480, v==12 ───────────────────────────────────
+  { name = "v", type = "u8", reader = "rc", doc = "12 in all 134" },
+  { name = "s", type = "u8", reader = "rc", doc = "16" },
+  { name = "pt138", type = "point3", reader = "bd", doc = "+0x138 start point (0x42f490)" },
+  { name = "pt150", type = "point3", reader = "bd", doc = "+0x150 end point" },
+  { name = "d28", type = "f64", reader = "sv", doc = "Double_v into local (elevation, 0.0)" },
+  { name = "flags180", type = "u32", reader = "sv", doc = "+0x180 dword flags" },
+  { name = "d190", type = "f64", reader = "sv", doc = "+0x190 left offset (50.0)" },
+  { name = "d198", type = "f64", reader = "sv", doc = "+0x198 right offset (50.0)" },
+  { name = "d1a0", type = "f64", reader = "sv", doc = "+0x1a0 height (3000.0)" },
+  { name = "u17c", type = "u8", reader = "sv", doc = "+0x17c" },
+  { name = "poly", type = "group", reader = "group", if = "flags180 & 16 != 0", doc = "+0x358 TGGePoly2D (0x455f10); only when flags180 bit4", fields = [
+      { name = "ver", type = "u8", reader = "rc" },
+      { name = "n", type = "u16", reader = "bs" },
+      { name = "pts", type = "group", reader = "group", repeat = "n", fields = [
+          { name = "x", type = "f64", reader = "rd" },
+          { name = "y", type = "f64", reader = "rd" },
+          { name = "d", type = "f64", reader = "bd" },
+        ] },
+    ] },
+  { name = "n2d8", type = "u16", reader = "sv", doc = "+0x2d8 handle-list count (0/1/2; handles not modelled)" },
+  { name = "enum178", type = "u8", reader = "sv", doc = "+0x178 enum raw value (40/20/10; v<4 remaps)" },
+  { name = "n318", type = "u8", reader = "sv", doc = "+0x318 handle-list count" },
+  { name = "d188", type = "f64", reader = "sv", doc = "+0x188; 80.08" },
+  { name = "d1a8", type = "f64", reader = "sv", doc = "+0x1a8" },
+  { name = "d1b0", type = "f64", reader = "sv", doc = "+0x1b0" },
+  { name = "d1b8", type = "f64", reader = "sv", doc = "+0x1b8" },
+  { name = "d1c0", type = "f64", reader = "sv", doc = "+0x1c0" },
+  { name = "n210", type = "u8", reader = "sv", doc = "+0x210 handle-list count" },
+  { name = "x2c0", type = "u8", reader = "sv", doc = "+0x2c0 via 0x42e870 (versioned filer slot 0x178; '0' in all 134)" },
+  { name = "s2c8", type = "string", reader = "stu", doc = "+0x2c8 string" },
+  { name = "d2d0", type = "f64", reader = "sv", doc = "+0x2d0" },
+  { name = "n390", type = "u8", reader = "sv", doc = "+0x390 handle-list count" },
+]

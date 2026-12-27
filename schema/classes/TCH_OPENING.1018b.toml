@@ -1,0 +1,61 @@
+# Tianzheng TDbOpening (DXF `TCH_OPENING`) — layout for AC1018 (R2004), variant 1018b.
+#
+# Handles the one remaining AC1018 shape: fields_count == 1 with the tag 101 entry
+# `门窗用途` (a non-empty string: 普通门 / 普通窗 / 电梯门 / 墙洞 …) — 1,248 of the
+# 2,685 AC1018 opening bodies. All other shapes verify under TCH_OPENING.1018a.toml
+# (variant order: 1018a first; see the note in that file about the 0.0/empty-string
+# bit collision).
+# The DSL cannot branch on the tag value (tag1 does not exist when fields_count==0
+# and conditions are eager), hence this separate variant.
+
+schema = 1
+class = "TCH_OPENING"
+variant = "1018b"
+dxf_name = "TCH_OPENING"
+cpp_name = "TDbOpening"
+app = "TArch"
+status = "confirmed"
+versions = ["1018"]
+notes = "AC1018 (R2004) layout, variant 1018b: fields_count == 1 with tag 101 门窗用途 string (1,248 bodies)"
+fields = [
+  { name = "eb_version", type = "u8", reader = "rc", doc = "7" },
+  { name = "eb_d1", type = "f64", reader = "bd", if = "eb_version > 1", doc = "100.0 / 50.0" },
+  { name = "eb_d2", type = "f64", reader = "bd", if = "eb_version > 2", doc = "0.0" },
+  { name = "eb_flag", type = "u8", reader = "rc", if = "eb_version > 3", doc = "3" },
+  { name = "eb_list1", type = "u8", reader = "rc", if = "eb_flag == 1 || eb_flag == 3", doc = "stored count byte" },
+  { name = "eb_list2", type = "u8", reader = "rc", if = "eb_flag == 2 || eb_flag == 3", doc = "stored count byte" },
+  { name = "fields_count", type = "i32", reader = "bl", if = "eb_version > 4", doc = "1 on this variant" },
+  { name = "f1_name", type = "string", reader = "tv", if = "fields_count == 1", doc = "TV: `门窗用途` (tag 101)" },
+  { name = "f1_tag", type = "i16", reader = "bs", if = "fields_count == 1", doc = "101 (0x65 string)" },
+  { name = "f1_string", type = "string", reader = "tv", if = "fields_count == 1", doc = "value: 普通门 / 普通窗 / 电梯门 / 墙洞 … (non-empty on all 1,248)" },
+  { name = "xdata_begin", type = "string", reader = "tv", doc = "TV sentinel `TDBXDATAMAP_BLOCK_BEGIN_`" },
+  { name = "xdata_end", type = "string", reader = "tv", doc = "TV sentinel `TDBXDATAMAP_BLOCK_END_`" },
+  { name = "v", type = "u8", reader = "rc", doc = "5" },
+  { name = "insert_x", type = "f64", reader = "bd", doc = "+0x138 x" },
+  { name = "insert_y", type = "f64", reader = "bd", doc = "+0x140 y" },
+  { name = "insert_z", type = "f64", reader = "bd", doc = "+0x148 sill" },
+  { name = "width", type = "f64", reader = "bd", doc = "+0x150 (门窗宽)" },
+  { name = "depth", type = "f64", reader = "bd", doc = "+0x158" },
+  { name = "height", type = "f64", reader = "bd", doc = "+0x160" },
+  { name = "rotation", type = "f64", reader = "bd", doc = "+0x168" },
+  { name = "u170", type = "u8", reader = "rc", doc = "+0x170" },
+  { name = "kind", type = "u8", reader = "rc", doc = "+0x174" },
+  { name = "f178", type = "f64", reader = "bd", doc = "+0x178" },
+  { name = "code", type = "string", reader = "tv", doc = "+0x198 门窗编号" },
+  { name = "ref_pt", type = "point3", reader = "bd", doc = "+0x180" },
+  { name = "flags1b8", type = "u16", reader = "bs", doc = "+0x1b8" },
+  { name = "d238", type = "f64", reader = "bd", if = "v > 1", doc = "3.5" },
+  { name = "d2c0", type = "f64", reader = "bd", if = "v > 1", doc = "100.0" },
+  { name = "d2e0", type = "f64", reader = "bd", if = "v > 1", doc = "40.0" },
+  { name = "d2e8", type = "f64", reader = "bd", if = "v > 1", doc = "40.0" },
+  { name = "n_segs", type = "u16", reader = "bs", if = "v > 1", doc = "0" },
+  { name = "i1e8", type = "i32", reader = "bl", if = "v > 2", doc = "0" },
+  { name = "w330", type = "u16", reader = "bs", if = "v > 2", doc = "7" },
+  { name = "b332", type = "bool", reader = "bit", if = "v > 2", doc = "false" },
+  { name = "f338_text", type = "string", reader = "tv", if = "v > 2", doc = "empty" },
+  { name = "d340", type = "f64", reader = "bd", if = "v > 2", doc = "0.0" },
+  { name = "d348", type = "f64", reader = "bd", if = "v > 2", doc = "0.0" },
+  { name = "d350", type = "f64", reader = "bd", if = "v > 2", doc = "0.0" },
+  { name = "d358", type = "f64", reader = "bd", if = "v > 2", doc = "0.0" },
+  { name = "d1f0", type = "f64", reader = "bd", if = "v > 3", doc = "100.0" },
+]

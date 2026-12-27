@@ -1,0 +1,94 @@
+# Tianzheng TDbOpening (DXF `TCH_OPENING`) — full class body, R2013 (AC1027).
+#
+# Replaces the previous bit-guessed layouts "a"/"b": both were two readings of
+# the same ARX field sequence, whose difference is just the `TEntityFields`
+# map that precedes the class body:
+#   fields_count 0 → no named fields         (f4/f6: all 96 / 285 records)
+#   fields_count 1 → [tag 101 `门窗用途` string]      (only text stream, 0 main bits)
+#   fields_count 2 → [tag 200 `门口线偏移距离` double][tag 101 string]
+#
+# Field order from `TDbOpening::dwgInFields` @0x278600 (tch_kernal.arx T20V8):
+#   TDbEntity::dwgInFields → TEntityBase (86-bit prefix)
+#   TEntityFields::DwgIn  (count + per-item tag/value; names live in text stream)
+#   TDbXDataMap::Read     (strings live in text stream; empty in all samples)
+#   v = readUInt8 (≤6; all 826 AC1027 records v=5 → the v≤5 path, no s byte)
+#   +0x138 Point3d   insert point      → T3 block INSERT insert, 40/40 exact (sample 01)
+#   +0x150 Double    width             → |T3 block X scale|, 40/40 exact
+#   +0x158 Double    depth/frame (only 5/40 equal |T3 block Y scale|; unresolved)
+#   +0x160 Double    height            (2100 doors / 1500 windows; 2400 on 2700-wide)
+#   +0x168 Double    rotation (radians; equals T3 block rotation 40/40)
+#   +0x170 UInt8     enum 0..3, +0x174 UInt8 0=door ($DorLib2D$) / 1=window ($WINLIB2D$)
+#                    — matches the T3 block family 40/40
+#   +0x178 Double    0.0 in all 40
+#   +0x1a0/+0x1a8    HardPointerIds  (handle stream → not in schema)
+#   +0x180 Point3d   ref point (T3 oracle not hit; role unknown)
+#   +0x1b0           SoftPointerId   (handle stream)
+#   +0x1b8 UInt16    flags 0/64/512/1536 (all even in sample 01)
+#   [if (flags&1) or type==0xa: +0x1c0,+0x1c8 Doubles]  — never taken in any sample
+#   [v>1] +0x228../+0x2d8 HardPointerIds (handle stream), +0x238/+0x2c0/+0x2e0/+0x2e8 Doubles,
+#         segs count UInt16 (=0 in all 40; a non-zero curve list is a repeated
+#         [Point2d rd, Point2d rd, Double bd] group the DSL cannot express),
+#   [v>2] +0x1e8 Int32, +0x330 UInt16, +0x332 Boolean, +0x338 String (text stream),
+#         +0x340/+0x348/+0x350/+0x358 Doubles
+#   [v>3] +0x1f0 Double
+#
+# DSL gaps (documented in docs/ARX-REPORT.md §6.6):
+#   * `if` has no bitwise `&`: the flag&1 guard above is omitted (no sample hits it,
+#     flags are even); `field1` reads its double whenever fields_count == 2 because
+#     in all 826 AC1027 bodies count==2 ⇔ tag1 == 0xc8 (200).
+#   * handle-stream fields (HardPointer/SoftPointer) do not consume main bits and
+#     are not expressible here.
+#
+# Verified with the Python mirror of palpa-codec (tools/arx/schema_check.py):
+# 40/40 equal over out/s01/body and 826/826 over out/body_f{1,2,3,4,6}
+# (all 6 AC1027 drawings); the Rust `palpa verify` still has to be re-run.
+
+schema = 1
+class = "TCH_OPENING"
+dxf_name = "TCH_OPENING"
+cpp_name = "TDbOpening"
+app = "TArch"
+status = "confirmed"
+versions = ["1027"]
+notes = "ARX TDbOpening::dwgInFields 0x278600; 826/826 AC1027 bodies (Python mirror); supersedes variants a/b"
+fields = [
+  # ── TEntityBase::DwgInFields ───────────────────────────────────────────────
+  { name = "eb_version", type = "u8", reader = "rc", doc = "7 in all 826 AC1027 records" },
+  { name = "eb_d1", type = "f64", reader = "bd", if = "eb_version > 1", doc = "100.0" },
+  { name = "eb_d2", type = "f64", reader = "bd", if = "eb_version > 2", doc = "0.0" },
+  { name = "eb_flag", type = "u8", reader = "rc", if = "eb_version > 3", doc = "3 in all 826" },
+  { name = "eb_list1", type = "u8", reader = "rc", if = "eb_flag == 1 || eb_flag == 3", doc = "raw count 5 → 0 entries for v>6; handles are in the handle stream" },
+  { name = "eb_list2", type = "u8", reader = "rc", if = "eb_flag == 2 || eb_flag == 3", doc = "raw count 3 → 0 entries for v>6" },
+  { name = "fields_count", type = "i32", reader = "bl", if = "eb_version > 4", doc = "TEntityFields count: 0, 1 or 2 across the 826 records" },
+  # ── TEntityFields items: name lives in text stream, tag is BS in main bits ──
+  { name = "tag1", type = "i16", reader = "bs", if = "fields_count >= 1", doc = "200 (0xc8 double 门口线偏移距离) when count=2, 101 (0x65 string 门窗用途) when count=1 (586/586 non-empty records)" },
+  { name = "field1_double", type = "f64", reader = "bd", if = "fields_count == 2", doc = "value of tag 200: 0.0 in sample 01 (BD 0.0); ARX: tag==0xc8 → readDouble" },
+  { name = "tag2", type = "i16", reader = "bs", if = "fields_count == 2", doc = "101 (0x65 string in text stream, 0 main bits)" },
+  # ── TDbOpening::dwgInFields (0x278600), v=5 path ───────────────────────────
+  { name = "v", type = "u8", reader = "rc", doc = "5 in all 826 records (v≤5 path: no s byte)" },
+  { name = "insert_x", type = "f64", reader = "bd", doc = "+0x138 Point3d x; T3 block INSERT insert x, 40/40 exact (sample 01)" },
+  { name = "insert_y", type = "f64", reader = "bd", doc = "+0x140; T3 block INSERT insert y, 40/40" },
+  { name = "insert_z", type = "f64", reader = "bd", doc = "+0x148; sill height: 900 on all 5 windows, 0.0 on all 35 doors (T3 insert z 40/40)" },
+  { name = "width", type = "f64", reader = "bd", doc = "+0x150; |T3 block X scale|, 40/40 (门窗宽)" },
+  { name = "depth", type = "f64", reader = "bd", doc = "+0x158; 100 most doors / 60·200·50 others; == |T3 block Y scale| only 5/40" },
+  { name = "height", type = "f64", reader = "bd", doc = "+0x160; 2100 doors, 1500 windows, 2400 wide doors (洞口高)" },
+  { name = "rotation", type = "f64", reader = "bd", doc = "+0x168; radians: 0 / π/2 / π / 3π/2 / 2π / 3.8599; == T3 block rotation, 40/40" },
+  { name = "u170", type = "u8", reader = "rc", doc = "+0x170 enum 0..3" },
+  { name = "kind", type = "u8", reader = "rc", doc = "+0x174; 0=door ($DorLib2D$ block) 1=window ($WINLIB2D$), matches T3 40/40" },
+  { name = "f178", type = "f64", reader = "bd", doc = "+0x178; 0.0 in all 40" },
+  { name = "ref_pt", type = "point3", reader = "bd", doc = "+0x180 Point3d; 2nd point, role unknown (no T3 insert hit)" },
+  { name = "flags1b8", type = "u16", reader = "bs", doc = "+0x1b8; 0 / 64 / 512 / 1536 (bitfield, all even → the flag&1 double pair is never read)" },
+  { name = "d238", type = "f64", reader = "bd", doc = "v>1; 3.5 in all 40" },
+  { name = "d2c0", type = "f64", reader = "bd", doc = "v>1; 100.0 in all 40" },
+  { name = "d2e0", type = "f64", reader = "bd", doc = "v>1; 40.0 in all 40" },
+  { name = "d2e8", type = "f64", reader = "bd", doc = "v>1; 40.0 in all 40" },
+  { name = "n_segs", type = "u16", reader = "bs", doc = "v>1; curve-segment count, 0 in all 40 (non-zero items are [Point2d rd, Point2d rd, Double bd] — not expressible)" },
+  { name = "i1e8", type = "i32", reader = "bl", if = "v > 2", doc = "0 in all 40" },
+  { name = "w330", type = "u16", reader = "bs", if = "v > 2", doc = "7 in all 40" },
+  { name = "b332", type = "bool", reader = "bit", if = "v > 2", doc = "false in all 40" },
+  { name = "d340", type = "f64", reader = "bd", if = "v > 2", doc = "0.0" },
+  { name = "d348", type = "f64", reader = "bd", if = "v > 2", doc = "0.0" },
+  { name = "d350", type = "f64", reader = "bd", if = "v > 2", doc = "0.0" },
+  { name = "d358", type = "f64", reader = "bd", if = "v > 2", doc = "0.0" },
+  { name = "d1f0", type = "f64", reader = "bd", if = "v > 3", doc = "100.0 in all 40" },
+]

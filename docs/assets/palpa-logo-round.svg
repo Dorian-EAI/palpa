@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-5 -65.2 280 280" role="img" aria-labelledby="t d">
+  <title id="t">palpa</title>
+  <desc id="d">The wordmark on a round yellow field: lowercase palpa in a light-blue to light-purple gradient, rotated so the l stands vertical.</desc>
+
+  <defs>
+    <!-- One gradient across the whole word: #5290DF → #8352DF. Both stops sit
+         at the same HSL lightness (60%) and saturation (69%), only the hue
+         moves 214° → 261°. userSpaceOnUse keeps it continuous per letter. -->
+    <linearGradient id="palpa-ink" gradientUnits="userSpaceOnUse"
+                    x1="0" y1="0" x2="237" y2="0">
+      <stop offset="0" stop-color="#5290DF"/>
+      <stop offset="1" stop-color="#8352DF"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Circular field. The centre is the middle of the word's minimal
+       enclosing circle — (135, 74.8), which encloses every piece of ink within
+       r=127.6 — so the 280 circle clears the wordmark by 12.4 units all round
+       and never clips it. -->
+  <circle cx="135" cy="74.8" r="140" fill="#F2C14E"/>
+
+  <!-- The l laid flat at 0.6× its upright length (34.8 units), still 9 units
+       wide and centred on the l's midpoint at (134.9, 58.3). Halfway between
+       the field's yellow and Hermès orange, beneath the word. -->
+  <path d="M117.5 58.3 H152.3" fill="none" stroke="#F89427" stroke-width="9"
+        stroke-linecap="round"/>
+
+  <!-- Letters: 40-unit x-height (20..60), 9-unit monoline, ink gaps 6 after p
+       and 10 elsewhere. Skewed -12° then rotated -12° about its own centre,
+       which puts the l vertical and tilts the baseline by the same 12°. -->
+  <g transform="translate(24.5 27.4) rotate(-12 110.5 38) skewX(-12)"
+     fill="none" stroke="url(#palpa-ink)" stroke-width="9"
+     stroke-linecap="round" stroke-linejoin="round">
+
+    <!-- Coordinates are flattened (no per-letter translate) so one
+         userSpaceOnUse gradient spans the whole word. -->
+    <path d="M4.5 20 V74"/>
+    <circle cx="24.5" cy="40" r="20"/>
+
+    <circle cx="79.5" cy="40" r="20"/>
+    <path d="M99.5 20 V60"/>
+
+    <path d="M118.5 2 V60"/>
+
+    <path d="M137.5 20 V74"/>
+    <circle cx="157.5" cy="40" r="20"/>
+
+    <circle cx="212.5" cy="40" r="20"/>
+    <path d="M232.5 20 V60"/>
+  </g>
+
+  <!-- The node where the two l's meet: Hermès orange, above everything. -->
+  <circle cx="134.9" cy="58.3" r="8" fill="#FF6600"/>
+</svg>

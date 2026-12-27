@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/palpa-schema",
+    "crates/palpa-codec",
+    "crates/palpa-dwg",
+    "crates/palpa-core",
+    "crates/palpa-cad",
+    "crates/palpa-plan",
+    "crates/palpa-cli",
+    "crates/palpa-gui",
+]
+exclude = ["tools/rea-rust"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+thiserror = "2"
+clap = { version = "4", features = ["derive"] }
+sha2 = "0.11"
+acadrust = { git = "https://github.com/CADcoLabs/acadrust", rev = "4733d712730c81bc98fa950f24c8e74d1ab4345c", default-features = false }
+palpa-schema = { path = "crates/palpa-schema" }
+palpa-codec = { path = "crates/palpa-codec" }
+palpa-dwg = { path = "crates/palpa-dwg" }
+palpa-core = { path = "crates/palpa-core" }
+palpa-plan = { path = "crates/palpa-plan" }
+palpa-cad = { path = "crates/palpa-cad" }

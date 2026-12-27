@@ -1,0 +1,13 @@
+[package]
+name = "palpa-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Architectural IR for decoded Tianzheng objects (gated on confirmed schemas)"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+palpa-schema.workspace = true
+palpa-codec.workspace = true
