@@ -81,9 +81,6 @@ const TABLE: &[(&str, &str, &str, Option<&str>)] = &[
     ("TBlkLay", "laycur", "图块改层：转交改至当前图层 LAYCUR", None),
     ("TMergeLayer", "laymrg", "合并图层：转交图层合并 LAYMRG", None),
     // 查询 / 面积 / 测量
-    ("TSpArea", "area", "查询面积：转交面积测量 AREA", None),
-    ("TApartArea", "area", "套内面积：转交面积测量 AREA（基础测量，非房间对象搜索）", None),
-    ("TPlusText", "area", "面积累加：转交面积测量 AREA（基础测量）", None),
     ("TCountArea", "area", "面积统计：转交面积测量 AREA（基础测量，非自动汇总）", None),
     ("TGetExtend", "list", "测量边界：转交列表查询 LIST", None),
     ("TLengthSumm", "measuregeom", "长度统计：转交几何测量 MEASUREGEOM（基础测量）", None),

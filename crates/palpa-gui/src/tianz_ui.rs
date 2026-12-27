@@ -156,6 +156,12 @@ impl DialogKind {
 /// Tianzheng panel commands that Palpa actually executes (the rest only echo
 /// a "not wired" hint from the REA command table).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SymTool {
+    Place(crate::symbols::SymbolKind),
+    ElevValueEdit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WiredCommand {
     Dialog(DialogKind),
     ObjectInfo,
@@ -174,6 +180,32 @@ pub enum WiredCommand {
     LayerManager,
     /// 图形导出 TSaveAs：立即导出当前图为非覆盖 DXF 副本。
     ExportDxfNow,
+    /// 符号/轴网工具（参数框 + 画布取点生成标准几何）。
+    SymbolTool(SymTool),
+    /// 查询选中/全部原生房间面积（TCH_SPACE 多边形实算）。
+    RoomAreaQuery,
+    /// 套内面积（原生房间实算汇总视图）。
+    RoomAreaSuite,
+    /// 房间轮廓（把 TCH_SPACE 边界生成到画布与 DWG）。
+    RoomOutline,
+    /// 搜索房间（重新汇总原生 TCH_SPACE 对象）。
+    RoomSearch,
+    /// 面积累加（点选房间累加原生实算面积）。
+    RoomAreaAccum,
+    /// 轴号显隐（切换 AXIS_LABEL 图层）。
+    LabelToggle,
+    /// 删除轴号（删除 AXIS_LABEL 图层图元）。
+    LabelDelete,
+    /// 重排轴号（按位置排序重编 AXIS_LABEL 文字）。
+    LabelRenumber,
+    /// 图变单色（画布图层显示单色预览，不改原生数据）。
+    MonoView,
+    /// 颜色恢复（还原画布图层原色）。
+    RestoreColorView,
+    /// 符号对齐（本次放置的符号水平对齐基准 Y）。
+    AlignSymbols,
+    /// 标高对齐（本次放置的标高符号对齐基准 Y）。
+    AlignElevations,
 }
 
 /// Map a T20V8 command alias to its wired handler. Parameter-window aliases
@@ -196,6 +228,29 @@ pub fn wired(command: &str) -> Option<WiredCommand> {
         "TUnFreezeLayer" => Some(WiredCommand::ThawSelectedLayer),
         "TLayerManager" => Some(WiredCommand::LayerManager),
         "TSaveAs" => Some(WiredCommand::ExportDxfNow),
+        "TRectAxis" => Some(WiredCommand::SymbolTool(SymTool::Place(crate::symbols::SymbolKind::Grid))),
+        "TSingleAxis" => Some(WiredCommand::SymbolTool(SymTool::Place(crate::symbols::SymbolKind::SingleAxis))),
+        "TDrawingName" => Some(WiredCommand::SymbolTool(SymTool::Place(crate::symbols::SymbolKind::DrawingName))),
+        "TMElev" => Some(WiredCommand::SymbolTool(SymTool::Place(crate::symbols::SymbolKind::Elevation))),
+        "TNorthThumb" => Some(WiredCommand::SymbolTool(SymTool::Place(crate::symbols::SymbolKind::NorthThumb))),
+        "TSymmetry" => Some(WiredCommand::SymbolTool(SymTool::Place(crate::symbols::SymbolKind::Symmetry))),
+        "TSymbCut" => Some(WiredCommand::SymbolTool(SymTool::Place(crate::symbols::SymbolKind::Rupture))),
+        "TSection" => Some(WiredCommand::SymbolTool(SymTool::Place(crate::symbols::SymbolKind::Section))),
+        "TPOINTINDEX" => Some(WiredCommand::SymbolTool(SymTool::Place(crate::symbols::SymbolKind::IndexPointer))),
+        "TINSIGHT" => Some(WiredCommand::SymbolTool(SymTool::Place(crate::symbols::SymbolKind::Insight))),
+        "TChangeValElev" => Some(WiredCommand::SymbolTool(SymTool::ElevValueEdit)),
+        "TSpArea" => Some(WiredCommand::RoomAreaQuery),
+        "TApartArea" => Some(WiredCommand::RoomAreaSuite),
+        "TSpOutline" => Some(WiredCommand::RoomOutline),
+        "TUpdSpace" => Some(WiredCommand::RoomSearch),
+        "TPlusText" => Some(WiredCommand::RoomAreaAccum),
+        "TShowLabel" => Some(WiredCommand::LabelToggle),
+        "TDelLabel" => Some(WiredCommand::LabelDelete),
+        "TReAxisNo" => Some(WiredCommand::LabelRenumber),
+        "TMONO" => Some(WiredCommand::MonoView),
+        "TResColor" => Some(WiredCommand::RestoreColorView),
+        "TSymbAlign" => Some(WiredCommand::AlignSymbols),
+        "TArrangeElev" => Some(WiredCommand::AlignElevations),
         _ => None,
     }
 }
@@ -607,7 +662,8 @@ pub fn type_label(o: &TchObject) -> String {
         "TCH_RECTSTAIR" | "TCH_LINESTAIR" | "TCH_ARCSTAIR" => "楼梯".to_string(),
         "TCH_BLOCK_INSERT" => "图块".to_string(),
         "TCH_HANDRAIL" => "扶手".to_string(),
-        "TCH_ELEVATION" | "TCH_ARROW" => "符号标注".to_string(),
+        "TCH_ELEVATION" => "标高符号".to_string(),
+        "TCH_ARROW" => "箭头符号".to_string(),
         other => other.strip_prefix("TCH_").unwrap_or(other).to_string(),
     }
 }
@@ -699,8 +755,59 @@ pub fn property_groups(o: &TchObject) -> Vec<(&'static str, Vec<(String, String)
             }
         }
         "TCH_TEXT" | "TCH_MTEXT" => {
-            if let (Some(x), Some(y)) = (field_f64(o, "insert_x"), field_f64(o, "insert_y")) {
-                data.push(("插入点".to_string(), point(x, y)));
+            if let Some(s) = json_text_of(o.fields.get("text_str")) {
+                data.push(("文字内容".to_string(), s));
+            }
+            if let Some(p) = o.fields.get("pt138").and_then(|v| v.as_array()).and_then(|a| {
+                if a.len() >= 2 { Some((a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0))) } else { None }
+            }).or_else(|| {
+                if let (Some(x), Some(y)) = (field_f64(o, "insert_x"), field_f64(o, "insert_y")) { Some((x, y)) } else { None }
+            }) {
+                data.push(("插入点".to_string(), point(p.0, p.1)));
+            }
+        }
+        "TCH_SPACE" => {
+            if let Some(no) = json_text_of(o.fields.get("s150")) {
+                data.push(("房间编号".to_string(), no));
+            }
+            if let Some(nm) = json_text_of(o.fields.get("s158")) {
+                data.push(("房间名称".to_string(), nm));
+            }
+            if let Some(a) = crate::tianz::space_area_m2(o) {
+                data.push(("轮廓实算净面积".to_string(), format!("{:.2} m²", a)));
+            }
+            let pts = crate::tianz::space_polygon_of(&o.fields);
+            if !pts.is_empty() {
+                data.push(("边界多边形顶点".to_string(), format!("{} 个", pts.len())));
+            }
+            if let Some((x, y)) = o.anchor {
+                data.push(("标签锚点".to_string(), point(x, y)));
+            }
+        }
+        "TCH_BLOCK_INSERT" => {
+            if let Some(arr) = o.fields.get("insert_pt").and_then(|v| v.as_array()) {
+                if arr.len() >= 2 {
+                    data.push(("插入点".to_string(), point(arr[0].as_f64().unwrap_or(0.0), arr[1].as_f64().unwrap_or(0.0))));
+                }
+            }
+            if let Some(r) = field_f64(o, "rotation") {
+                data.push(("旋转角".to_string(), format!("{:.2}°", r.to_degrees())));
+            }
+            if let Some(sx) = field_f64(o, "scale_x") {
+                let sy = field_f64(o, "scale_y").unwrap_or(sx);
+                data.push(("比例因子".to_string(), format!("{:.3} / {:.3}", sx, sy)));
+            }
+        }
+        "TCH_DIMENSION2" => {
+            for vk in ["values", "list170"] {
+                if let Some(arr) = o.fields.get(vk).and_then(|v| v.as_array()) {
+                    let summary: Vec<String> = arr.iter().take(8).filter_map(|v| v.as_f64()).map(|f| format!("{:.0}", f)).collect();
+                    data.push(("标注数值列表".to_string(), format!("[{}]（共 {} 段）", summary.join(", "), arr.len())));
+                    break;
+                }
+            }
+            if let Some(r) = field_f64(o, "angle").or_else(|| field_f64(o, "d148")) {
+                data.push(("标注角度".to_string(), format!("{:.1}°", r.to_degrees())));
             }
         }
         "TCH_RECTSTAIR" => {
@@ -753,6 +860,15 @@ pub fn property_groups(o: &TchObject) -> Vec<(&'static str, Vec<(String, String)
         groups.push(("数据", data));
     }
     groups
+}
+
+/// Extract text from a JSON field that is either `"..."` or `{"text": "..."}` (codec Text to_json).
+pub fn json_text_of(v: Option<&Value>) -> Option<String> {
+    let v = v?;
+    if let Some(s) = v.as_str() {
+        return Some(s.to_string());
+    }
+    v.get("text").and_then(|x| x.as_str()).map(|s| s.to_string())
 }
 
 pub fn field_f64(o: &TchObject, key: &str) -> Option<f64> {
@@ -1264,7 +1380,7 @@ fn footer(ui: &mut egui::Ui, source: &str, prefill: Option<&str>) {
     );
 }
 
-fn primary_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
+pub fn primary_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
     let text = egui::RichText::new(label)
         .strong()
         .color(if enabled { INK } else { TEXT_WEAK });
@@ -1786,8 +1902,8 @@ mod tests {
         assert_eq!(wired("TFreezeLayer"), Some(WiredCommand::FreezeSelectedLayer));
         assert_eq!(wired("TUnFreezeLayer"), Some(WiredCommand::ThawSelectedLayer));
         assert_eq!(wired("TLayerManager"), Some(WiredCommand::LayerManager));
-        assert_eq!(implemented("TRectAxis"), None);
-        assert_eq!(wired("TRectAxis"), None);
+        assert_eq!(wired("TRectAxis"), Some(WiredCommand::SymbolTool(SymTool::Place(crate::symbols::SymbolKind::Grid))));
+        assert!(wired("TInplaceEdit").is_none());
         let cats = catalog();
         let count: usize = cats
             .iter()
@@ -1795,7 +1911,7 @@ mod tests {
             .filter(|c| wired(&c.command).is_some())
             .count();
         assert_eq!(wired("TSaveAs"), Some(WiredCommand::ExportDxfNow));
-        assert_eq!(count, 16, "16 条原生命令接入");
+        assert_eq!(count, 39, "39 条原生/参数/符号/房间命令接入（其余另有 50+ 条内置 CAD 等价转发）");
     }
 
     #[test]

@@ -10,6 +10,7 @@
 //! - inside: full CADCraft chrome (`self.editor.ui`) with its native theme.
 
 mod forward;
+mod symbols;
 mod live;
 mod tianz;
 mod tianz_ui;
@@ -19,6 +20,83 @@ use cadcraft_ui_egui::{CadApp, Services};
 use eframe::egui;
 use live::{LayerCmd, PlaceJob, PlaceStep};
 use tianz_ui::{ACCENT, DIALOG_BG, INK, PANEL_BG, TEXT, TEXT_WEAK};
+
+
+fn tianz_ui_room_area(o: &tianz::TchObject) -> Option<f64> {
+    tianz::space_area_m2(o)
+}
+
+fn nqe_draw(
+    ui: &mut egui::Ui,
+    qe: &mut NativeQeState,
+    o: &tianz::TchObject,
+    submit: &mut bool,
+) {
+    // Determine if this object supports quick native field edits.
+    let supports_text = o.class == "TCH_TEXT" && o.fields.contains_key("text_str");
+    let supports_room = o.class == "TCH_SPACE" && o.fields.contains_key("s158");
+    let supports_block = o.class == "TCH_BLOCK_INSERT" && o.fields.contains_key("rotation");
+    let supports_dim = o.class == "TCH_DIMENSION2"
+        && (o.fields.contains_key("values") || o.fields.contains_key("list170"));
+    if !(supports_text || supports_room || supports_block || supports_dim) {
+        return;
+    }
+    // Sync prefill when switching selected object.
+    if qe.key != o.handle {
+        qe.key = o.handle.clone();
+        qe.text = tianz_ui::json_text_of(o.fields.get(if supports_room { "s158" } else { "text_str" })).unwrap_or_default();
+        qe.angle_deg = tianz_ui::field_f64(o, "rotation").unwrap_or(0.0).to_degrees();
+        qe.scale = tianz_ui::field_f64(o, "scale_x").unwrap_or(1.0);
+        if let Some(arr) = o.fields.get("insert_pt").and_then(|v| v.as_array()) {
+            qe.px = arr.first().and_then(|v| v.as_f64()).unwrap_or(0.0);
+            qe.py = arr.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0);
+        }
+        let vk = if o.fields.contains_key("values") { "values" } else { "list170" };
+        qe.dim_val = o.fields.get(vk).and_then(|v| v.as_array()).and_then(|a| a.first()).and_then(|v| v.as_f64()).unwrap_or(0.0);
+    }
+
+    egui::CollapsingHeader::new(
+        egui::RichText::new("原生字段改写（写原生 TCH 位流）").color(ACCENT).strong(),
+    )
+    .default_open(true)
+    .show(ui, |ui| {
+        let can_native = !o.is_new || o.edit.native_tch_handle.is_some();
+        if !can_native {
+            ui.label(egui::RichText::new("标准几何对象无原生 TCH 位流").small().color(TEXT_WEAK));
+            return;
+        }
+        if supports_text {
+            ui.label("文字内容（text_str）");
+            ui.text_edit_singleline(&mut qe.text);
+            ui.label(egui::RichText::new("改写 TCH_TEXT 原生文字（另存 DWG 后用天正打开生效）").small().color(TEXT_WEAK));
+            if tianz_ui::primary_button(ui, "写入原生文字内容", true) {
+                *submit = true;
+            }
+        } else if supports_room {
+            ui.label("房间名称（s158）");
+            ui.text_edit_singleline(&mut qe.text);
+            if tianz_ui::primary_button(ui, "改写原生房间名称", true) {
+                *submit = true;
+            }
+        } else if supports_block {
+            row_drag(ui, "旋转角 (°)", &mut qe.angle_deg, 5.0, -3600.0..=3600.0);
+            row_drag(ui, "插入点 X", &mut qe.px, 100.0, -1e9..=1e9);
+            row_drag(ui, "插入点 Y", &mut qe.py, 100.0, -1e9..=1e9);
+            if o.fields.contains_key("scale_x") {
+                row_drag(ui, "缩放 X", &mut qe.scale, 0.05, -100.0..=100.0);
+            }
+            if tianz_ui::primary_button(ui, "写入原生图块变换", true) {
+                *submit = true;
+            }
+        } else if supports_dim {
+            row_drag(ui, "首段标注值 (mm)", &mut qe.dim_val, 10.0, -1e6..=1e6);
+            ui.label(egui::RichText::new("改写原生数值数组首项（若天正开启关联重测，重生成后按几何重算）").small().color(TEXT_WEAK));
+            if tianz_ui::primary_button(ui, "写入原生标注数值", true) {
+                *submit = true;
+            }
+        }
+    });
+}
 
 struct PalpaWindow {
     editor: CadApp,
@@ -51,6 +129,24 @@ struct PalpaWindow {
     plan_run_count: usize,
     demo_done: bool,
     pending_view: Option<(f64, f64, f64, f64, u8)>,
+    // Round 7 additions: rooms, symbols, native quick edit
+    sym_dlg: Option<(tianz_ui::SymTool, crate::symbols::SymParams)>,
+    sym_instances: Vec<crate::symbols::SymInstance>,
+    room_win: bool,
+    room_accum: Option<Vec<(usize, f64, String)>>,
+    mono_backup: Option<Vec<(String, palpa_cad::doc::color::Color)>>,
+    native_qe: NativeQeState,
+}
+
+#[derive(Default)]
+struct NativeQeState {
+    key: String,
+    text: String,
+    angle_deg: f64,
+    scale: f64,
+    dim_val: f64,
+    px: f64,
+    py: f64,
 }
 
 impl eframe::App for PalpaWindow {
@@ -92,6 +188,9 @@ impl eframe::App for PalpaWindow {
             if self.editor.session.running.is_some() {
                 self.editor.session.cancel();
                 self.status = "已取消当前 CAD 命令（Esc）".into();
+            }
+            if self.room_accum.is_some() {
+                self.finish_room_accum();
             }
         }
 
@@ -141,6 +240,8 @@ impl eframe::App for PalpaWindow {
             self.start_place_from_dialog(d);
         }
         self.history_window(&ctx);
+        self.sym_dialog_window(&ctx);
+        self.room_window(&ctx);
     }
 }
 
@@ -236,6 +337,53 @@ impl PalpaWindow {
                 }
                 self.pending_view = Some((base.0 + 1500.0 + 1200.0, base.1 - 6000.0, 7000.0, 7000.0, 12));
             }
+            "rooms_space_base" => {
+                let p = std::path::PathBuf::from("/Users/dorian/Documents/troe_projects2/tianz/out/exp_space/space-base.dwg");
+                if p.exists() {
+                    self.open_dwg_in_new_tab(&p);
+                    if let Some(i) = self.objects.iter().position(|o| o.class == "TCH_SPACE" && tianz_ui::json_text_of(o.fields.get("s158")).is_some_and(|s| s == "餐厅"))
+                        .or_else(|| self.objects.iter().position(|o| o.class == "TCH_SPACE"))
+                    {
+                        self.selected = Some(i);
+                        self.status = format!("已加载 {} 个原生 TCH_SPACE 房间；右侧可改写原生房间名称，画布面积表已实算", self.objects.iter().filter(|o| o.class == "TCH_SPACE").count());
+                        if let Some(a) = self.objects[i].anchor {
+                            self.pending_view = Some((a.0, a.1, 24000.0, 20000.0, 15));
+                        }
+                    }
+                    self.room_win = true;
+                }
+            }
+            "draw_grid_sym" => {
+                // Place a clean axis grid + elevations + drawing name into model space and frame it.
+                let origin = (0.0, 0.0);
+                let p = crate::symbols::SymParams {
+                    spans_x: "3600,4200,3600".into(),
+                    spans_y: "4200,4200".into(),
+                    r: 380.0, h: 320.0, ext: 1200.0, ..Default::default()
+                };
+                let mut all_prims = Vec::new();
+                if let Ok((_, pr)) = crate::symbols::generate(crate::symbols::SymbolKind::Grid, &p, origin, origin) {
+                    all_prims.extend(pr);
+                }
+                if let Ok((_, pr)) = crate::symbols::generate(crate::symbols::SymbolKind::Elevation, &crate::symbols::SymParams { val: 3.3, h: 240.0, ..Default::default() }, (origin.0 + 6000.0, origin.1 + 3000.0), origin) {
+                    all_prims.extend(pr);
+                }
+                if let Ok((_, pr)) = crate::symbols::generate(crate::symbols::SymbolKind::Elevation, &crate::symbols::SymParams { val: 0.0, h: 240.0, ..Default::default() }, (origin.0 + 6000.0, origin.1 + 1000.0), origin) {
+                    all_prims.extend(pr);
+                }
+                if let Ok((_, pr)) = crate::symbols::generate(crate::symbols::SymbolKind::DrawingName, &crate::symbols::SymParams { title: "一层平面示意图".into(), scale: "1:100".into(), h: 380.0, ..Default::default() }, (origin.0 + 5400.0, origin.1 - 3200.0), origin) {
+                    all_prims.extend(pr);
+                }
+                live::edit_drawing_tx(&mut self.editor.session, "生成轴网与建筑符号", |d| {
+                    let inst = crate::symbols::emit(d, self.cad_doc.as_mut(), "轴网与符号组合", origin, &all_prims);
+                    let n = inst.canvas_handles.len();
+                    self.sym_instances.push(inst);
+                    self.status = format!("已生成完整轴网（含数字/字母轴号圆与文字，跳 I/O/Z）、2 个标高符号和图名标注：共 {n} 个标准图元（AXIS / AXIS_LABEL / PALPA_SYM 图层，已同步写入待保存 DWG）");
+                    true
+                });
+                // Also demonstrate renumber operation safety (no-op order stays consistent).
+                self.pending_view = Some((origin.0 + 6000.0, origin.1 + 3000.0, 22000.0, 17000.0, 15));
+            }
             "forward_cat" => {
                 self.filter.clear();
                 // Open 尺寸标注 and 工具 categories if present.
@@ -247,6 +395,684 @@ impl PalpaWindow {
                 self.editor.session.cancel();
             }
             _ => {}
+        }
+    }
+
+    // ── Room tools (TCH_SPACE native rooms) ────────────────────────────────
+
+    fn room_list_rows(&self) -> Vec<(usize, String, String, f64, usize, Option<(f64, f64)>)> {
+        let mut rows = Vec::new();
+        for (i, o) in self.objects.iter().enumerate() {
+            if o.class != "TCH_SPACE" {
+                continue;
+            }
+            if let Some(a) = tianz_ui_room_area(o) {
+                let no = tianz_ui::json_text_of(o.fields.get("s150")).unwrap_or_else(|| "—".into());
+                let nm = tianz_ui::json_text_of(o.fields.get("s158")).unwrap_or_else(|| "未命名".into());
+                let nv = tianz::space_polygon_of(&o.fields).len();
+                rows.push((i, no, nm, a, nv, o.anchor));
+            }
+        }
+        rows
+    }
+
+    fn generate_room_outlines(&mut self) {
+        let sel_is_room = self.selected.filter(|i| self.objects.get(*i).is_some_and(|o| o.class == "TCH_SPACE"));
+        let mut segs: Vec<([f64; 2], [f64; 2])> = Vec::new();
+        let mut n_rooms = 0usize;
+        for (i, o) in self.objects.iter().enumerate() {
+            if o.class != "TCH_SPACE" {
+                continue;
+            }
+            if let Some(si) = sel_is_room {
+                if i != si {
+                    continue;
+                }
+            }
+            let pts = tianz::space_polygon_of(&o.fields);
+            if pts.len() < 3 {
+                continue;
+            }
+            n_rooms += 1;
+            for k in 0..pts.len() {
+                let a = pts[k];
+                let b = pts[(k + 1) % pts.len()];
+                if (a.0 - b.0).hypot(a.1 - b.1) > 1e-6 {
+                    segs.push(([a.0, a.1], [b.0, b.1]));
+                }
+            }
+        }
+        if segs.is_empty() {
+            self.status = "房间轮廓：当前图未检出可闭合的原生 TCH_SPACE 房间边界（t1-src.dwg 无房间对象；space-base.dwg 有 14 个原生房间）".into();
+            self.push_history(self.status.clone());
+            return;
+        }
+        let n_seg = segs.len();
+        live::edit_drawing_tx(&mut self.editor.session, "生成房间轮廓", |d| {
+            d.ensure_layer("ROOM_POLY");
+            for (a, b) in &segs {
+                let kind = palpa_cad::doc::EntityKind::Line(palpa_cad::doc::Line {
+                    a: palpa_cad::geom::Vec3::new(a[0], a[1], 0.0),
+                    b: palpa_cad::geom::Vec3::new(b[0], b[1], 0.0),
+                });
+                let _ = palpa_cad::add_model_entity(d, "ROOM_POLY", kind);
+            }
+            true
+        });
+        if let Some(doc) = self.cad_doc.as_mut() {
+            palpa_dwg::writeback::add_lines(doc, "ROOM_POLY", &segs);
+        }
+        self.status = format!("已生成 {} 个原生房间的 {} 段边界线到图层 ROOM_POLY（画布已显示并写入待保存 DWG）", n_rooms, n_seg);
+        self.push_history(self.status.clone());
+    }
+
+    fn accumulate_selected_room(&mut self) {
+        let Some(sel) = self.selected else { return };
+        let Some(o) = self.objects.get(sel) else { return };
+        let Some(area) = tianz_ui_room_area(o) else {
+            if self.room_accum.is_some() {
+                self.status = "面积累加中：请点击原生房间对象（TCH_SPACE，可在右侧列表筛选 `TCH_SPACE` 点选）".into();
+            }
+            return;
+        };
+        let Some(list) = self.room_accum.as_mut() else { return };
+        if !list.iter().any(|(i, _, _)| *i == sel) {
+            let nm = tianz_ui::json_text_of(o.fields.get("s158")).unwrap_or_else(|| "未命名".into());
+            list.push((sel, area, nm));
+        }
+        let count = list.len();
+        let sum: f64 = list.iter().map(|(_, a, _)| *a).sum();
+        self.status = format!("面积累加中：已计 {} 间，累计面积 {:.2} m²（继续点选其它房间；Esc 或再次点击「面积累加」结束）", count, sum);
+    }
+
+    fn finish_room_accum(&mut self) {
+        if let Some(list) = self.room_accum.take() {
+            let sum: f64 = list.iter().map(|(_, a, _)| *a).sum();
+            let names: Vec<&str> = list.iter().take(8).map(|(_, _, n)| n.as_str()).collect();
+            self.status = format!(
+                "面积累加结果：共 {} 间，合计 {:.2} m²（{}）",
+                list.len(),
+                sum,
+                names.join("、")
+            );
+            self.push_history(self.status.clone());
+        }
+    }
+
+    // ── Axis label & view tools ──────────────────────────────────────────
+
+    fn toggle_axis_label_layer(&mut self) {
+        let cur_on = self
+            .editor
+            .session
+            .doc()
+            .ok()
+            .and_then(|d| d.layer(crate::symbols::LAYER_AXIS_LABEL))
+            .map(|l| l.on);
+        let Some(cur_on) = cur_on else {
+            self.status = "当前画布还没有 AXIS_LABEL 图层（先用「绘制轴网 TRectAxis」或「单轴绘制 TSingleAxis」生成带轴号的轴网）".into();
+            return;
+        };
+        let new_on = !cur_on;
+        live::edit_drawing_tx(&mut self.editor.session, "轴号显隐", |d| {
+            if let Some(l) = d.layer_mut(crate::symbols::LAYER_AXIS_LABEL) {
+                l.on = new_on;
+            }
+            true
+        });
+        if let Some(doc) = self.cad_doc.as_mut() {
+            if let Some(l) = doc.layers.get_mut(crate::symbols::LAYER_AXIS_LABEL) {
+                l.flags.off = !new_on;
+            }
+        }
+        self.status = format!("轴号显隐：AXIS_LABEL 图层已{}", if new_on { "显示（打开）" } else { "隐藏（关闭）" });
+        self.push_history(self.status.clone());
+    }
+
+    fn delete_axis_labels(&mut self) {
+        let handles: Vec<u64> = self
+            .editor
+            .session
+            .doc()
+            .ok()
+            .and_then(|d| d.space(&palpa_cad::doc::Space::Model).map(|st| st.iter()
+                .filter(|e| e.common.layer.eq_ignore_ascii_case(crate::symbols::LAYER_AXIS_LABEL))
+                .map(|e| e.handle.0)
+                .collect::<Vec<u64>>()))
+            .unwrap_or_default();
+        let n_canvas = handles.len();
+        live::edit_drawing_tx(&mut self.editor.session, "删除轴号", |d| {
+            for h in &handles {
+                d.remove_entity(palpa_cad::doc::Handle(*h));
+            }
+            true
+        });
+        let mut n_native = 0usize;
+        if let Some(doc) = self.cad_doc.as_mut() {
+            let nh: Vec<u64> = doc.entities().filter_map(|e| {
+                if e.common().layer.eq_ignore_ascii_case(crate::symbols::LAYER_AXIS_LABEL) {
+                    Some(e.common().handle.value())
+                } else { None }
+            }).collect();
+            n_native = nh.len();
+            palpa_dwg::writeback::remove_entities(doc, &nh);
+        }
+        self.status = format!("删除轴号：已删除画布 {} 个、待保存 DWG {} 个轴号图元（图层 {}；可 Ctrl+Z 撤销画布删除）", n_canvas, n_native, crate::symbols::LAYER_AXIS_LABEL);
+        self.push_history(self.status.clone());
+    }
+
+    fn renumber_axis_labels(&mut self) {
+        let mut items: Vec<(u64, f64, f64, String)> = Vec::new();
+        if let Ok(d) = self.editor.session.doc() {
+            if let Some(st) = d.space(&palpa_cad::doc::Space::Model) {
+                for e in st.iter() {
+                    if !e.common.layer.eq_ignore_ascii_case(crate::symbols::LAYER_AXIS_LABEL) {
+                        continue;
+                    }
+                    if let palpa_cad::doc::EntityKind::Text(t) = &e.kind {
+                        items.push((e.handle.0, t.insert.x, t.insert.y, t.value.clone()));
+                    }
+                }
+            }
+        }
+        if items.is_empty() {
+            self.status = "重排轴号：未找到 AXIS_LABEL 图层上的轴号文字（先用「绘制轴网」生成轴号）".into();
+            return;
+        }
+        let mut num_idx: Vec<usize> = items.iter().enumerate()
+            .filter(|(_, it)| it.3.trim().chars().next().is_some_and(|c| c.is_ascii_digit()))
+            .map(|(i, _)| i).collect();
+        let mut alpha_idx: Vec<usize> = items.iter().enumerate()
+            .filter(|(_, it)| !it.3.trim().chars().next().is_some_and(|c| c.is_ascii_digit()))
+            .map(|(i, _)| i).collect();
+        num_idx.sort_by(|&a, &b| items[a].1.partial_cmp(&items[b].1).unwrap_or(std::cmp::Ordering::Equal));
+        alpha_idx.sort_by(|&a, &b| items[a].2.partial_cmp(&items[b].2).unwrap_or(std::cmp::Ordering::Equal));
+
+        let mut updates: Vec<(u64, f64, f64, String)> = Vec::new();
+        let start_n: i64 = num_idx.first().and_then(|&i| items[i].3.trim().parse::<i64>().ok()).unwrap_or(1);
+        for (k, &i) in num_idx.iter().enumerate() {
+            updates.push((items[i].0, items[i].1, items[i].2, (start_n + k as i64).to_string()));
+        }
+        for (k, s) in crate::symbols::alpha_labels("A", alpha_idx.len()).into_iter().enumerate() {
+            let i = alpha_idx[k];
+            updates.push((items[i].0, items[i].1, items[i].2, s));
+        }
+
+        let u_for_canvas = updates.clone();
+        live::edit_drawing_tx(&mut self.editor.session, "重排轴号", |d| {
+            if let Some(st) = d.space_mut(&palpa_cad::doc::Space::Model) {
+                for (h, _, _, txt) in &u_for_canvas {
+                    st.modify(palpa_cad::doc::Handle(*h), |ent| {
+                        if let palpa_cad::doc::EntityKind::Text(t) = &mut ent.kind {
+                            t.value = txt.clone();
+                        }
+                    });
+                }
+            }
+            true
+        });
+        let mut n_nat = 0usize;
+        if let Some(doc) = self.cad_doc.as_mut() {
+            for (_, x, y, txt) in &updates {
+                n_nat += palpa_dwg::writeback::update_texts_near(doc, *x, *y, txt, 2.0);
+            }
+        }
+        self.status = format!("重排轴号：数字轴号 {} 个（按 X 从左往右）、字母轴号 {} 个（按 Y 从下往上，跳 I/O/Z），画布与待保存 DWG 文字均已更新（DWG 命中 {} 处）", num_idx.len(), alpha_idx.len(), n_nat);
+        self.push_history(self.status.clone());
+    }
+
+    fn set_mono_view(&mut self, mono: bool) {
+        use palpa_cad::doc::color::{Color, Rgb};
+        if mono {
+            if self.mono_backup.is_some() {
+                self.status = "图变单色已处于开启状态（点击「颜色恢复 TResColor」退出单色）".into();
+                return;
+            }
+            let mut backup = Vec::new();
+            live::edit_drawing_tx(&mut self.editor.session, "图变单色", |d| {
+                for l in &mut d.layers {
+                    backup.push((l.name.clone(), l.color));
+                    l.color = Color::True(Rgb(0xD8, 0xE2, 0xF0));
+                }
+                !backup.is_empty()
+            });
+            self.mono_backup = Some(backup);
+            self.status = "图变单色已开启：画布图层颜色切换为单色预览（仅显示层，不改 DWG 原生颜色与 TCH 数据；点「颜色恢复 TResColor」还原）".into();
+        } else {
+            let Some(backup) = self.mono_backup.take() else {
+                self.status = "颜色恢复：当前未开启图变单色（图层保持原色）".into();
+                return;
+            };
+            live::edit_drawing_tx(&mut self.editor.session, "颜色恢复", |d| {
+                for (name, col) in &backup {
+                    if let Some(l) = d.layer_mut(name) {
+                        l.color = *col;
+                    }
+                }
+                true
+            });
+            self.status = format!("颜色恢复：已还原 {} 个图层的原显示颜色", backup.len());
+        }
+        self.push_history(self.status.clone());
+    }
+
+    fn align_symbol_instances(&mut self, only_elev: bool) {
+        let indices: Vec<usize> = self.sym_instances.iter().enumerate()
+            .filter(|(_, s)| if only_elev { s.kind == "标高标注" } else { true })
+            .map(|(i, _)| i).collect();
+        if indices.len() < 2 {
+            self.status = format!("{}{}对齐需要本次会话已放置至少 2 个目标符号（先连续放置几个再执行）", if only_elev { "标高" } else { "符号" }, if only_elev { "水平" } else { "水平" });
+            return;
+        }
+        let base_y = self.sym_instances[indices[0]].anchor.1;
+        let mut moved = 0usize;
+        let cad_doc = &mut self.cad_doc;
+        live::edit_drawing_tx(&mut self.editor.session, "符号对齐", |d| {
+            for &i in &indices {
+                let dy = base_y - self.sym_instances[i].anchor.1;
+                if dy.abs() < 1e-6 {
+                    continue;
+                }
+                live::transform_drawing_entities(d, &self.sym_instances[i].canvas_handles, &|x, y| Some((x, y + dy)));
+                moved += 1;
+            }
+            true
+        });
+        if let Some(doc) = cad_doc.as_mut() {
+            for &i in &indices {
+                let dy = base_y - self.sym_instances[i].anchor.1;
+                if dy.abs() < 1e-6 {
+                    continue;
+                }
+                palpa_dwg::writeback::transform_native_geometry(doc, &self.sym_instances[i].native_handles, &|x, y| Some((x, y + dy)));
+            }
+        }
+        for &i in indices.iter() {
+            self.sym_instances[i].anchor.1 = base_y;
+        }
+        self.status = format!("已把 {} 个{}符号水平对齐到 Y = {:.0}（线段、圆、文字整体同步移动）", moved, if only_elev { "标高" } else { "" }, base_y);
+        self.push_history(self.status.clone());
+    }
+
+    // ── Symbol tools & dialog ────────────────────────────────────────────
+
+    fn handle_symbol_tool(&mut self, st: tianz_ui::SymTool) {
+        match st {
+            tianz_ui::SymTool::ElevValueEdit => {
+                self.sym_dlg = Some((st, crate::symbols::SymParams { val: 0.3, ..Default::default() }));
+                self.status = "标高改值：在参数框输入新标高（单位 m），点「确认修改标高文字」".into();
+            }
+            tianz_ui::SymTool::Place(kind) => {
+                if kind.wants_param_dialog() {
+                    self.sym_dlg = Some((st, crate::symbols::SymParams::default()));
+                    self.status = format!("{}：参数确认后点「在画布放置」（{}点取点）", kind.title(), kind.clicks());
+                } else {
+                    let p = crate::symbols::SymParams::default();
+                    self.place_job = Some(PlaceJob::Symbol(crate::symbols::SymPlace::new(kind, p)));
+                    self.dialog = None;
+                    self.status = format!("进入{}画布取点：{}", kind.title(), self.place_job.as_ref().map(|j| j.prompt_text()).unwrap_or_default());
+                }
+            }
+        }
+    }
+
+    fn sym_dialog_window(&mut self, ctx: &egui::Context) {
+        let Some((st, mut p)) = self.sym_dlg.clone() else { return };
+        let mut open = true;
+        let mut close_requested = false;
+        let mut do_place = false;
+        let mut do_edit_elev = false;
+        egui::Window::new(match st {
+            tianz_ui::SymTool::ElevValueEdit => "标高改值（参数）".to_string(),
+            tianz_ui::SymTool::Place(kind) => format!("{}（参数）", kind.title()),
+        })
+            .open(&mut open)
+            .default_pos([260.0, 100.0])
+            .default_width(380.0)
+            .show(ctx, |ui| {
+                tianz_ui::apply_theme(ui);
+                match st {
+                    tianz_ui::SymTool::ElevValueEdit => {
+                        ui.label("把已放置标高符号的文字改为新的标高数值（米，保留三位小数）：");
+                        row_drag(ui, "新标高 (m)", &mut p.val, 0.05, -1000.0..=1000.0);
+                        ui.label(egui::RichText::new("优先改选中构件所属的标高实例；未选中时改最近放置的标高符号").small().color(TEXT_WEAK));
+                    }
+                    tianz_ui::SymTool::Place(kind) => match kind {
+                        crate::symbols::SymbolKind::Grid => {
+                            ui.label("支持逗号分隔与 3*3600 倍数写法（单位 mm）：");
+                            ui.horizontal(|ui| { ui.label("开间间距"); ui.text_edit_singleline(&mut p.spans_x); });
+                            ui.horizontal(|ui| { ui.label("进深间距"); ui.text_edit_singleline(&mut p.spans_y); });
+                            row_drag(ui, "轴线出头 mm", &mut p.ext, 50.0, 0.0..=5000.0);
+                            row_drag(ui, "轴号圆半径 mm", &mut p.r, 20.0, 100.0..=2000.0);
+                            row_drag(ui, "轴号字高 mm", &mut p.h, 20.0, 100.0..=1000.0);
+                            ui.horizontal(|ui| {
+                                ui.label("起始轴号 X/Y");
+                                ui.add(egui::TextEdit::singleline(&mut p.x_start).desired_width(48.0));
+                                ui.add(egui::TextEdit::singleline(&mut p.y_start).desired_width(48.0));
+                            });
+                        }
+                        crate::symbols::SymbolKind::DrawingName => {
+                            ui.horizontal(|ui| { ui.label("图名"); ui.text_edit_singleline(&mut p.title); });
+                            ui.horizontal(|ui| { ui.label("比例"); ui.text_edit_singleline(&mut p.scale); });
+                            row_drag(ui, "字高 mm", &mut p.h, 50.0, 150.0..=2000.0);
+                        }
+                        crate::symbols::SymbolKind::Elevation => {
+                            row_drag(ui, "标高值 (m)", &mut p.val, 0.05, -1000.0..=1000.0);
+                            row_drag(ui, "符号半宽 mm", &mut p.h, 10.0, 100.0..=800.0);
+                        }
+                        crate::symbols::SymbolKind::NorthThumb => {
+                            row_drag(ui, "圆半径 mm", &mut p.r, 50.0, 300.0..=8000.0);
+                            row_drag(ui, "转角 (°)", &mut p.rot_deg, 5.0, -360.0..=360.0);
+                            row_drag(ui, "N 字高 mm", &mut p.h, 20.0, 100.0..=1500.0);
+                        }
+                        crate::symbols::SymbolKind::SingleAxis => {
+                            ui.horizontal(|ui| { ui.label("轴号"); ui.text_edit_singleline(&mut p.code); });
+                            row_drag(ui, "圆半径 mm", &mut p.r, 20.0, 100.0..=2000.0);
+                            row_drag(ui, "出头 mm", &mut p.ext, 50.0, 200.0..=4000.0);
+                        }
+                        crate::symbols::SymbolKind::Section => {
+                            ui.horizontal(|ui| { ui.label("剖切编号"); ui.text_edit_singleline(&mut p.code); });
+                            row_drag(ui, "字高 mm", &mut p.h, 20.0, 100.0..=1200.0);
+                        }
+                        crate::symbols::SymbolKind::IndexPointer => {
+                            ui.horizontal(|ui| {
+                                ui.label("详图号 / 页码");
+                                ui.add(egui::TextEdit::singleline(&mut p.code).desired_width(48.0));
+                                ui.add(egui::TextEdit::singleline(&mut p.sub_code).desired_width(48.0));
+                            });
+                            row_drag(ui, "圆半径 mm", &mut p.r, 20.0, 200.0..=3000.0);
+                        }
+                        crate::symbols::SymbolKind::Insight => {
+                            ui.horizontal(|ui| { ui.label("编号"); ui.text_edit_singleline(&mut p.code); });
+                            row_drag(ui, "圆半径 mm", &mut p.r, 20.0, 200.0..=3000.0);
+                        }
+                        crate::symbols::SymbolKind::Symmetry | crate::symbols::SymbolKind::Rupture => {
+                            ui.label("两点取点生成标准建筑几何。");
+                        }
+                    },
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    match st {
+                        tianz_ui::SymTool::ElevValueEdit => {
+                            if tianz_ui::primary_button(ui, "确认修改标高文字", true) {
+                                do_edit_elev = true;
+                            }
+                        }
+                        tianz_ui::SymTool::Place(kind) => {
+                            let hint = format!("在画布放置（{}点取点）", kind.clicks());
+                            if tianz_ui::primary_button(ui, &hint, true) {
+                                do_place = true;
+                            }
+                        }
+                    }
+                    if ui.button("取消").clicked() {
+                        close_requested = true;
+                    }
+                });
+            });
+        if close_requested {
+            open = false;
+        }
+        if do_place {
+            if let tianz_ui::SymTool::Place(kind) = st {
+                self.place_job = Some(PlaceJob::Symbol(crate::symbols::SymPlace::new(kind, p)));
+                self.status = self.place_job.as_ref().map(|j| j.prompt_text()).unwrap_or_default();
+                self.push_history(format!("进入符号放置：{}", kind.title()));
+            }
+            self.sym_dlg = None;
+            return;
+        }
+        if do_edit_elev {
+            self.apply_elev_value_change(p.val);
+            self.sym_dlg = None;
+            return;
+        }
+        if open {
+            self.sym_dlg = Some((st, p));
+        } else {
+            self.sym_dlg = None;
+        }
+    }
+
+    fn apply_elev_value_change(&mut self, val_m: f64) {
+        if !val_m.is_finite() {
+            self.status = "标高值无效".into();
+            return;
+        }
+        let new_txt = if val_m.abs() < 1e-9 { "0.000".to_string() } else { format!("{val_m:.3}") };
+        // Prefer the label text handle of a tracked elevation instance.
+        let target_idx = self.sym_instances.iter().rposition(|s| s.kind == "标高标注" && s.label_ch.is_some());
+        let Some(idx) = target_idx else {
+            self.status = "标高改值：本次会话尚未放置标高符号（先用「标高标注 TMElev」放置标高后再改值）".into();
+            self.push_history(self.status.clone());
+            return;
+        };
+        let (ch, nh) = {
+            let inst = &self.sym_instances[idx];
+            (inst.label_ch.unwrap(), inst.label_nh)
+        };
+        live::edit_drawing_tx(&mut self.editor.session, "标高改值", |d| {
+            if let Some(st) = d.space_mut(&palpa_cad::doc::Space::Model) {
+                st.modify(palpa_cad::doc::Handle(ch), |ent| {
+                    if let palpa_cad::doc::EntityKind::Text(t) = &mut ent.kind {
+                        t.value = new_txt.clone();
+                    }
+                });
+            }
+            true
+        });
+        let mut n_nat = 0;
+        if let Some(doc) = self.cad_doc.as_mut() {
+            if let Some(nh) = nh {
+                if palpa_dwg::writeback::set_text_value_by_handle(doc, nh, &new_txt) {
+                    n_nat = 1;
+                }
+            }
+            if n_nat == 0 {
+                // Position fallback.
+                if let Ok(d) = self.editor.session.doc() {
+                    if let Some(st) = d.space(&palpa_cad::doc::Space::Model) {
+                        if let Some(e) = st.get(palpa_cad::doc::Handle(ch)) {
+                            if let palpa_cad::doc::EntityKind::Text(t) = &e.kind {
+                                n_nat = palpa_dwg::writeback::update_texts_near(doc, t.insert.x, t.insert.y, &new_txt, 2.0);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.sym_instances[idx].text_value = new_txt.clone();
+        self.status = format!("标高改值成功：标高文字已改为 {new_txt}（画布已更新{}）", if n_nat > 0 { "，待保存 DWG 同步更新" } else { "，原图非 DWG 来源未写原生文档" });
+        self.push_history(self.status.clone());
+    }
+
+    // ── Room summary window ──────────────────────────────────────────────
+
+    fn room_window(&mut self, ctx: &egui::Context) {
+        if !self.room_win {
+            return;
+        }
+        let rows = self.room_list_rows();
+        let total: f64 = rows.iter().map(|r| r.3).sum();
+        let mut open = self.room_win;
+        let mut locate: Option<(usize, f64, f64)> = None;
+        egui::Window::new(format!("原生房间面积表（TCH_SPACE · {} 间）", rows.len()))
+            .open(&mut open)
+            .default_pos([300.0, 120.0])
+            .default_size([640.0, 460.0])
+            .show(ctx, |ui| {
+                tianz_ui::apply_theme(ui);
+                if rows.is_empty() {
+                    ui.label("当前 DWG 未检出可解码的原生 TCH_SPACE 房间对象。");
+                    ui.label(egui::RichText::new("说明：默认样图 t1-src.dwg 的房间标注是 TCH_TEXT 文字对象而非 TCH_SPACE 房间对象；带 14 个原生房间的样图是 out/exp_space/space-base.dwg。").small().color(TEXT_WEAK));
+                    if ui.button("打开含 14 个原生房间的样图 space-base.dwg（开发机路径）").clicked() {
+                        let cand = tianz::default_sample_dwg()
+                            .and_then(|pb| pb.parent().map(|dir| dir.join("space-base.dwg")))
+                            .filter(|p| p.exists())
+                            .or_else(|| {
+                                let p = std::path::PathBuf::from("/Users/dorian/Documents/troe_projects2/tianz/out/exp_space/space-base.dwg");
+                                if p.exists() { Some(p) } else { None }
+                            });
+                        if let Some(p) = cand {
+                            self.open_dwg_in_new_tab(&p);
+                        } else {
+                            self.status = "未找到 space-base.dwg 路径".into();
+                        }
+                    }
+                    return;
+                }
+                ui.label(format!("合计净面积（按原生边界多边形 Shoelace 实算）：{:.2} m²", total));
+                ui.separator();
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    egui::Grid::new("room_area_table").striped(true).num_columns(5).show(ui, |ui| {
+                        ui.strong("房间编号"); ui.strong("房间名称"); ui.strong("面积 (m²)"); ui.strong("顶点"); ui.strong("操作"); ui.end_row();
+                        for (i, no, nm, area, nv, anc) in &rows {
+                            ui.label(no);
+                            ui.label(nm);
+                            ui.label(format!("{:.2}", area));
+                            ui.label(nv.to_string());
+                            if ui.small_button("定位选中").clicked() {
+                                locate = Some((*i, anc.map(|a| a.0).unwrap_or(0.0), anc.map(|a| a.1).unwrap_or(0.0)));
+                            }
+                            ui.end_row();
+                        }
+                    });
+                });
+            });
+        if let Some((idx, x, y)) = locate {
+            self.selected = Some(idx);
+            self.zoom_to(x, y);
+            self.accumulate_selected_room();
+        }
+        self.room_win = open;
+    }
+
+    fn open_dwg_in_new_tab(&mut self, path: &std::path::Path) {
+        match open_any(path) {
+            Ok((drawing, cad)) => {
+                let title = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "DWG".into());
+                let mut objects = tianz::load(path).unwrap_or_default();
+                for o in &mut objects {
+                    if let Some(w) = &o.wall {
+                        o.edit.measured_faces = live::measure_wall_faces(&drawing, (w.start[0], w.start[1]), (w.end[0], w.end[1]));
+                    }
+                }
+                let idx = self.editor.session.open_drawing(drawing, &title, None);
+                self.editor.session.active = idx;
+                self.objects = objects;
+                self.cad_doc = cad;
+                self.source_path = Some(path.to_path_buf());
+                self.status = format!("已在新页签打开 {}（{} 个 TCH 对象）", title, self.objects.len());
+            }
+            Err(e) => {
+                self.status = format!("打开 {} 失败：{e}", path.display());
+            }
+        }
+    }
+
+    // ── Native quick edit on selected TCH object ─────────────────────────
+
+    fn apply_native_quick_edit(&mut self) {
+        let Some(i) = self.selected.filter(|i| *i < self.objects.len()) else {
+            self.status = "先选择一个对象再改写原生字段".into();
+            return;
+        };
+        let class = self.objects[i].class.clone();
+        if self.objects[i].is_new && self.objects[i].edit.native_tch_handle.is_none() {
+            self.status = "该对象是标准几何新建构件（非原生 TCH 实例），请直接通过参数框修改".into();
+            return;
+        }
+        let mut ov: std::collections::BTreeMap<String, palpa_codec::Value> = std::collections::BTreeMap::new();
+        match class.as_str() {
+            "TCH_TEXT" => {
+                if self.native_qe.text.trim().is_empty() {
+                    self.status = "文字内容不能为空".into();
+                    return;
+                }
+                ov.insert("text_str".into(), palpa_codec::Value::Text { text: self.native_qe.text.clone(), raw: Vec::new() });
+            }
+            "TCH_SPACE" => {
+                ov.insert("s158".into(), palpa_codec::Value::Text { text: self.native_qe.text.clone(), raw: Vec::new() });
+            }
+            "TCH_BLOCK_INSERT" => {
+                ov.insert("rotation".into(), palpa_codec::Value::Float(self.native_qe.angle_deg.to_radians()));
+                if self.objects[i].fields.contains_key("scale_x") && self.native_qe.scale > 0.0 {
+                    ov.insert("scale_x".into(), palpa_codec::Value::Float(self.native_qe.scale));
+                }
+                if self.objects[i].fields.contains_key("insert_pt") {
+                    let z = self.objects[i].fields.get("insert_pt").and_then(|v| v.as_array()).and_then(|a| a.get(2)).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    ov.insert("insert_pt".into(), palpa_codec::Value::Point3([self.native_qe.px, self.native_qe.py, z]));
+                }
+            }
+            "TCH_DIMENSION2" => {
+                let vk = if self.objects[i].fields.contains_key("values") { "values" } else if self.objects[i].fields.contains_key("list170") { "list170" } else { "" };
+                if vk.is_empty() {
+                    self.status = "该标注对象没有可识别的数值数组字段".into();
+                    return;
+                }
+                let arr: Vec<palpa_codec::Value> = self.objects[i].fields[vk].as_array().map(|items| {
+                    items.iter().enumerate().map(|(idx, v)| {
+                        if idx == 0 { palpa_codec::Value::Float(self.native_qe.dim_val) }
+                        else { palpa_codec::Value::Float(v.as_f64().unwrap_or(0.0)) }
+                    }).collect()
+                }).unwrap_or_default();
+                ov.insert(vk.to_string(), palpa_codec::Value::Array(arr));
+            }
+            _ => {
+                self.status = format!("{class} 不支持此面板的快捷原生字段改写").into();
+                return;
+            }
+        }
+
+        let target_handle = self.objects[i].edit.native_tch_handle.clone().unwrap_or_else(|| self.objects[i].handle.clone());
+        let schema_dir = tianz::schema_dir();
+        let res = self.cad_doc.as_mut().map(|doc| {
+            palpa_dwg::writeback::patch_custom_entity(doc, &target_handle, &schema_dir, &ov)
+        });
+        match res {
+            Some(Ok(rep)) => {
+                match class.as_str() {
+                    "TCH_TEXT" => {
+                        self.objects[i].fields.insert("text_str".into(), serde_json::json!({"text": self.native_qe.text, "raw_hex": ""}));
+                    }
+                    "TCH_SPACE" => {
+                        self.objects[i].fields.insert("s158".into(), serde_json::json!({"text": self.native_qe.text, "raw_hex": ""}));
+                    }
+                    "TCH_BLOCK_INSERT" => {
+                        self.objects[i].fields.insert("rotation".into(), serde_json::json!(self.native_qe.angle_deg.to_radians()));
+                    }
+                    "TCH_DIMENSION2" => {
+                        let vk = if self.objects[i].fields.contains_key("values") { "values" } else { "list170" };
+                        if let Some(arr) = self.objects[i].fields.get_mut(vk).and_then(|v| v.as_array_mut()) {
+                            if !arr.is_empty() {
+                                arr[0] = serde_json::json!(self.native_qe.dim_val);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                self.objects[i].modified = true;
+                self.native_qe.key.clear();
+                self.native_patch_count += 1;
+                let log_handle = target_handle.clone();
+                let log_fields = rep.changed.clone();
+                self.log_event(serde_json::json!({
+                    "kind": "native_quick_edit",
+                    "handle": log_handle,
+                    "class": class,
+                    "changed": log_fields,
+                }));
+                self.status = format!("已原生改写 {} {} 的字段（自校验通过；改动：{}）。点左上「另存 DWG」落盘，不覆盖原图！", class, target_handle, rep.changed.join("; "));
+                self.push_history(self.status.clone());
+            }
+            Some(Err(e)) => {
+                self.status = format!("原生字段改写未通过自校验（对象未改动）：{e}");
+                self.push_history(self.status.clone());
+            }
+            None => {
+                self.status = "当前不是原生 DWG 文档，无法写原生 TCH 字段（可导出 DXF 几何）".into();
+            }
         }
     }
 
@@ -534,6 +1360,56 @@ impl PalpaWindow {
                     None => "图层管理：已执行/启动内置 LAYER（右侧停靠的「图层」面板可直接开关图层）".to_string(),
                 };
                 self.push_history(self.status.clone());
+            }
+            Some(tianz_ui::WiredCommand::SymbolTool(st)) => {
+                self.handle_symbol_tool(st);
+            }
+            Some(tianz_ui::WiredCommand::RoomAreaQuery)
+            | Some(tianz_ui::WiredCommand::RoomAreaSuite)
+            | Some(tianz_ui::WiredCommand::RoomSearch) => {
+                self.room_win = true;
+                let rooms = self.room_list_rows();
+                if let Some(i) = self.selected.filter(|i| self.objects.get(*i).and_then(tianz_ui_room_area).is_some()) {
+                    let o = &self.objects[i];
+                    let nm = tianz_ui::json_text_of(o.fields.get("s158")).unwrap_or_else(|| "未命名".into());
+                    self.status = format!("选中房间「{}」净面积 {:.2} m²（已打开全部 {} 个原生房间面积表）", nm, tianz_ui_room_area(o).unwrap_or(0.0), rooms.len());
+                } else {
+                    self.status = format!("房间面积汇总：当前图检出 {} 个原生 TCH_SPACE 房间（面积按原生边界多边形实算）", rooms.len());
+                }
+                self.push_history(self.status.clone());
+            }
+            Some(tianz_ui::WiredCommand::RoomOutline) => {
+                self.generate_room_outlines();
+            }
+            Some(tianz_ui::WiredCommand::RoomAreaAccum) => {
+                if self.room_accum.is_some() {
+                    self.finish_room_accum();
+                } else {
+                    self.room_accum = Some(Vec::new());
+                    self.status = "面积累加已开启：在画布或右侧列表点选原生房间（TCH_SPACE）自动累加面积（去重同一房间）；Esc 或再次点击「面积累加」结束".into();
+                    self.push_history(self.status.clone());
+                }
+            }
+            Some(tianz_ui::WiredCommand::LabelToggle) => {
+                self.toggle_axis_label_layer();
+            }
+            Some(tianz_ui::WiredCommand::LabelDelete) => {
+                self.delete_axis_labels();
+            }
+            Some(tianz_ui::WiredCommand::LabelRenumber) => {
+                self.renumber_axis_labels();
+            }
+            Some(tianz_ui::WiredCommand::MonoView) => {
+                self.set_mono_view(true);
+            }
+            Some(tianz_ui::WiredCommand::RestoreColorView) => {
+                self.set_mono_view(false);
+            }
+            Some(tianz_ui::WiredCommand::AlignSymbols) => {
+                self.align_symbol_instances(false);
+            }
+            Some(tianz_ui::WiredCommand::AlignElevations) => {
+                self.align_symbol_instances(true);
             }
             Some(tianz_ui::WiredCommand::ExportDxfNow) => {
                 self.export_canvas_dxf();
@@ -992,6 +1868,8 @@ impl PalpaWindow {
         let selected = self.selected;
         let filter = &mut self.filter;
         let verified = objects.iter().filter(|o| o.verified).count();
+        let nqe = &mut self.native_qe;
+        let mut nqe_submit = false;
 
         egui::Panel::right("palpa_tianz_properties")
             .default_size(318.0)
@@ -1165,12 +2043,17 @@ impl PalpaWindow {
                                 }
                             }
                         });
+                        nqe_draw(ui, nqe, o, &mut nqe_submit);
                     });
             });
 
         if let Some(i) = clicked_object {
             self.selected = Some(i);
             self.confirm_delete = None;
+            self.accumulate_selected_room();
+        }
+        if nqe_submit {
+            self.apply_native_quick_edit();
         }
         if let Some(kind) = open_command {
             let selected = self.selected.and_then(|i| self.objects.get(i));
@@ -1281,6 +2164,11 @@ impl PalpaWindow {
                 matches!(step, PlaceStep::Placed { .. })
             });
             match step {
+                PlaceStep::SymbolPlaced(inst, message) => {
+                    self.sym_instances.push(*inst);
+                    self.status = message;
+                    self.push_history(self.status.clone());
+                }
                 PlaceStep::Placed { index, message } => {
                     self.selected = Some(index);
                     self.log_event(serde_json::json!({
@@ -1325,6 +2213,7 @@ impl PalpaWindow {
         if let Some(i) = tianz_ui::pick_object(&self.objects, world.x, world.y, tol) {
             self.selected = Some(i);
             self.confirm_delete = None;
+            self.accumulate_selected_room();
             let o = &self.objects[i];
             self.status = format!(
                 "点选：{} {}（{}）",
@@ -1580,6 +2469,12 @@ fn main() -> eframe::Result<()> {
         plan_run_count: 0,
         demo_done: false,
         pending_view: initial_view.map(|(cx, cy, w, h)| (cx, cy, w, h, 5)),
+        sym_dlg: None,
+        sym_instances: Vec::new(),
+        room_win: false,
+        room_accum: None,
+        mono_backup: None,
+        native_qe: NativeQeState::default(),
     };
 
     let options = eframe::NativeOptions {

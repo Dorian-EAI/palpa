@@ -244,6 +244,13 @@ pub struct VerifiedBody<'a> {
 
 /// Find a schema candidate that roundtrips the body's main (and, for v9, text)
 /// stream bit-exactly. Accepts both plain `1027` and tagged `1027v9` layouts.
+fn schema_has_text_reader(fields: &[palpa_schema::Field]) -> bool {
+    fields.iter().any(|f| {
+        matches!(f.reader, palpa_schema::Reader::Sv | palpa_schema::Reader::Stu)
+            || (!f.fields.is_empty() && schema_has_text_reader(&f.fields))
+    })
+}
+
 pub fn verified_body_schema<'a>(
     registry: &'a Registry,
     class: &str,
@@ -253,8 +260,44 @@ pub fn verified_body_schema<'a>(
 ) -> Result<VerifiedBody<'a>, String> {
     let version = opts.version.to_string();
     let mut first_err = None;
-    for schema in registry.candidates(class) {
+    let candidates = registry.candidates(class);
+    // Pass 1: schemas that also consume & verify the text stream (`sv`/`stu`), if text is present.
+    if !text.is_empty() {
+        for schema in candidates.iter() {
+            if schema.fields.is_empty() || !version_matches(&schema.versions, &version) {
+                continue;
+            }
+            if !schema_has_text_reader(&schema.fields) {
+                continue;
+            }
+            match roundtrip_with_text(schema, main, Some(text), opts) {
+                Ok((decoded, report)) if report.equal => {
+                    if report.encoded_bits <= main.len() * 8 {
+                        return Ok(VerifiedBody {
+                            schema,
+                            decoded,
+                            used_main_bits: report.encoded_bits,
+                            uses_text: true,
+                        });
+                    }
+                }
+                Ok((_, report)) => {
+                    first_err = Some(format!(
+                        "变体 {:?} 主/文本流未逐位闭合（差异比特 {:?}）",
+                        schema.variant, report.first_diff_bit
+                    ));
+                }
+                Err(e) => first_err = Some(e.to_string()),
+            }
+        }
+    }
+    // Pass 2: main-stream bit-exact schemas (for non-text v9 bodies or pure main layouts).
+    for schema in candidates {
         if schema.fields.is_empty() || !version_matches(&schema.versions, &version) {
+            continue;
+        }
+        if schema_has_text_reader(&schema.fields) && !text.is_empty() {
+            // Already tried and failed strict main+text closure in Pass 1 — do not accept main-only closure.
             continue;
         }
         if let Ok((decoded, report)) = roundtrip(schema, main, opts) {
@@ -951,6 +994,19 @@ pub fn transform_native_geometry(
                 }
                 n += 1;
             }
+            EntityType::Text(t) => {
+                let (x0, y0) = (t.insertion_point.x, t.insertion_point.y);
+                if let Some((nx, ny)) = f(x0, y0) {
+                    t.insertion_point.x = nx;
+                    t.insertion_point.y = ny;
+                    if let Some(ap) = &mut t.alignment_point {
+                        let (ax, ay) = f(ap.x, ap.y).unwrap_or((ap.x, ap.y));
+                        ap.x = ax;
+                        ap.y = ay;
+                    }
+                    n += 1;
+                }
+            }
             EntityType::Circle(c) => {
                 if let Some((nx, ny)) = f(c.center.x, c.center.y) {
                     c.center.x = nx;
@@ -1012,11 +1068,18 @@ pub fn ensure_layer(doc: &mut CadDocument, name: &str, aci: Option<u8>) {
 }
 
 /// Add model-space LINE segments to `doc`, returning their handles.
+fn layer_handle_of(doc: &CadDocument, layer: &str) -> Option<Handle> {
+    doc.layers.get(layer).and_then(|l| if l.handle.is_null() { None } else { Some(l.handle) })
+}
+
 pub fn add_lines(doc: &mut CadDocument, layer: &str, segs: &[([f64; 2], [f64; 2])]) -> Vec<u64> {
+    ensure_layer(doc, layer, None);
+    let lh = layer_handle_of(doc, layer);
     let mut out = Vec::new();
     for (a, b) in segs {
         let mut l = acadrust::Line::from_coords(a[0], a[1], 0.0, b[0], b[1], 0.0);
         l.common.layer = layer.to_string();
+        l.common.layer_handle = lh;
         if let Ok(h) = doc.add_entity(EntityType::Line(l)) {
             out.push(h.value());
         }
@@ -1026,10 +1089,13 @@ pub fn add_lines(doc: &mut CadDocument, layer: &str, segs: &[([f64; 2], [f64; 2]
 
 /// Add model-space CIRCLEs `(cx, cy, r)` to `doc`, returning their handles.
 pub fn add_circles(doc: &mut CadDocument, layer: &str, circles: &[(f64, f64, f64)]) -> Vec<u64> {
+    ensure_layer(doc, layer, None);
+    let lh = layer_handle_of(doc, layer);
     let mut out = Vec::new();
     for (x, y, r) in circles {
         let mut c = acadrust::Circle::new();
         c.common.layer = layer.to_string();
+        c.common.layer_handle = lh;
         c.center = Vector3::new(*x, *y, 0.0);
         c.radius = *r;
         if let Ok(h) = doc.add_entity(EntityType::Circle(c)) {
@@ -1037,6 +1103,81 @@ pub fn add_circles(doc: &mut CadDocument, layer: &str, circles: &[(f64, f64, f64
         }
     }
     out
+}
+
+/// Add model-space TEXT entities `(x, y, height, value)` on `layer`, returning handles.
+pub fn add_texts(doc: &mut CadDocument, layer: &str, items: &[(f64, f64, f64, &str)]) -> Vec<u64> {
+    ensure_layer(doc, layer, None);
+    let lh = layer_handle_of(doc, layer);
+    let mut out = Vec::new();
+    for &(x, y, h, text) in items {
+        let mut t = acadrust::Text::new();
+        t.common.layer = layer.to_string();
+        t.common.layer_handle = lh;
+        t.value = text.to_string();
+        t.insertion_point = Vector3::new(x, y, 0.0);
+        t.alignment_point = Some(Vector3::new(x, y, 0.0));
+        t.height = h;
+        t.style = "Standard".to_string();
+        if let Ok(hd) = doc.add_entity(EntityType::Text(t)) {
+            out.push(hd.value());
+        }
+    }
+    out
+}
+
+/// Add model-space TEXT entities centered horizontally & vertically at `(cx, cy)`.
+pub fn add_centered_texts(doc: &mut CadDocument, layer: &str, items: &[(f64, f64, f64, &str)]) -> Vec<u64> {
+    use acadrust::entities::{TextHorizontalAlignment, TextVerticalAlignment};
+    ensure_layer(doc, layer, None);
+    let lh = layer_handle_of(doc, layer);
+    let mut out = Vec::new();
+    for &(x, y, h, text) in items {
+        let mut t = acadrust::Text::new();
+        t.common.layer = layer.to_string();
+        t.common.layer_handle = lh;
+        t.value = text.to_string();
+        t.insertion_point = Vector3::new(x, y, 0.0);
+        t.alignment_point = Some(Vector3::new(x, y, 0.0));
+        t.horizontal_alignment = TextHorizontalAlignment::Center;
+        t.vertical_alignment = TextVerticalAlignment::Middle;
+        t.height = h;
+        t.style = "Standard".to_string();
+        if let Ok(hd) = doc.add_entity(EntityType::Text(t)) {
+            out.push(hd.value());
+        }
+    }
+    out
+}
+
+/// Rewrite `value` of standard TEXT entities in `doc` whose insertion point is
+/// within `tol` mm of `(x, y)`. Returns count updated.
+pub fn update_texts_near(doc: &mut CadDocument, x: f64, y: f64, new_text: &str, tol: f64) -> usize {
+    let mut n = 0;
+    for ent in doc.entities_mut() {
+        if let EntityType::Text(t) = ent {
+            let d = (t.insertion_point.x - x).hypot(t.insertion_point.y - y);
+            if d <= tol {
+                t.value = new_text.to_string();
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// Rewrite `value` of a standard TEXT entity by numeric handle (for 重排轴号 / 标高改值).
+pub fn set_text_value_by_handle(doc: &mut CadDocument, handle: u64, new_text: &str) -> bool {
+    let h = Handle::new(handle);
+    for ent in doc.entities_mut() {
+        if let EntityType::Text(t) = ent {
+            if t.common.handle == h {
+                t.value = new_text.to_string();
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Remove entities by handle from `doc` (unlists from block records too).
@@ -1437,3 +1578,178 @@ mod clone_tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
+
+#[cfg(test)]
+mod text_and_space_tests {
+    use super::*;
+
+    #[test]
+    fn standard_tch_text_decodes_text_str_and_patches_text_content_on_disk() {
+        let ws = workspace_root();
+        let src_real = ws.join("out/exp_space/t1-src.dwg");
+        if !src_real.exists() { return; }
+        let tmp = std::env::temp_dir().join(format!("palpa-text-write-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let src = tmp.join("src.dwg");
+        std::fs::copy(&src_real, &src).unwrap();
+
+        let reg = Registry::load_dir(&ws.join("schema/classes")).unwrap();
+        let b0 = crate::filer::bodies(&src, None).unwrap();
+        let texts: Vec<_> = b0.iter().filter(|b| b.class == "TCH_TEXT").collect();
+        assert_eq!(texts.len(), 30, "t1-src has 30 TCH_TEXT bodies");
+        let opts = DecodeOptions::new(1027);
+
+        let mut contents = Vec::new();
+        for t in &texts {
+            let vb = verified_body_schema(&reg, "TCH_TEXT", &t.main, &t.text, &opts).unwrap();
+            assert_eq!(vb.schema.variant.as_deref(), Some("textstr"), "must pick text-complete schema");
+            assert!(vb.uses_text);
+            let s = vb.decoded.field("text_str").and_then(|v| match v {
+                Value::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            }).unwrap_or_default();
+            assert!(!s.is_empty(), "decoded non-empty text content");
+            contents.push(s);
+        }
+        assert!(contents.iter().any(|s| s == "玄关") && contents.iter().any(|s| s == "卧室"),
+            "expected Chinese room labels decoded, got {contents:?}");
+
+        // Patch the first TCH_TEXT's text_str and save/reload from disk.
+        let mut doc = load_doc(&src).unwrap();
+        let target_handle = texts[0].handle.clone();
+        let new_label = "入户花园TEST";
+        let mut ov = BTreeMap::new();
+        ov.insert("text_str".to_string(), Value::Text { text: new_label.to_string(), raw: Vec::new() });
+        let rep = patch_custom_entity(&mut doc, &target_handle, &ws.join("schema/classes"), &ov)
+            .expect("native text_str patch must pass self-verification");
+        assert!(!rep.changed.is_empty());
+
+        let out_dwg = tmp.join("out.dwg");
+        save_dwg(&doc, &out_dwg).unwrap();
+        let b_after = crate::filer::bodies(&out_dwg, None).unwrap();
+        assert_eq!(b_after.len(), b0.len(), "entity body count unchanged");
+        for orig_b in &b0 {
+            let new_b = b_after.iter().find(|x| x.handle == orig_b.handle).unwrap();
+            if orig_b.handle == target_handle {
+                assert_eq!(new_b.class, "TCH_TEXT");
+                let vb = verified_body_schema(&reg, "TCH_TEXT", &new_b.main, &new_b.text, &opts).unwrap();
+                let got_s = match vb.decoded.field("text_str") {
+                    Some(Value::Text { text, .. }) => text.clone(),
+                    other => panic!("text_str after save: {other:?}"),
+                };
+                assert_eq!(got_s, new_label, "native TCH_TEXT text_str persisted on disk!");
+                let ix = vb.decoded.field("insert_x").and_then(|v| v.as_f64());
+                assert_eq!(ix, orig_pos_x(&reg, orig_b, &opts), "insert_x unchanged");
+            } else {
+                assert!(new_b.main == orig_b.main && new_b.text == orig_b.text, "untouched text record bitstreams unchanged");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn orig_pos_x(reg: &Registry, b: &crate::filer::Body, opts: &DecodeOptions) -> Option<f64> {
+        let vb = verified_body_schema(reg, "TCH_TEXT", &b.main, &b.text, opts).ok()?;
+        vb.decoded.field("insert_x").and_then(|v| v.as_f64())
+    }
+
+    #[test]
+    fn v9_tch_space_14_rooms_decode_polygons_and_rename_room_name_on_disk() {
+        let ws = workspace_root();
+        let real = ws.join("out/exp_space/space-base.dwg");
+        if !real.exists() { return; }
+        let tmp = std::env::temp_dir().join(format!("palpa-space-write-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let src = tmp.join("src.dwg");
+        std::fs::copy(&real, &src).unwrap();
+
+        let reg = Registry::load_dir(&ws.join("schema/classes")).unwrap();
+        let b0 = crate::filer::bodies(&src, None).unwrap();
+        let spaces: Vec<_> = b0.iter().filter(|b| b.class == "TCH_SPACE").collect();
+        assert_eq!(spaces.len(), 14, "space-base has 14 TCH_SPACE bodies");
+        let opts = DecodeOptions::new(1027);
+
+        let mut names = Vec::new();
+        for sp in &spaces {
+            let vb = verified_body_schema(&reg, "TCH_SPACE", &sp.main, &sp.text, &opts)
+                .expect("v9 TCH_SPACE must verify bit-exact main+text");
+            assert_eq!(vb.schema.variant.as_deref(), Some("v9"));
+            let name = match vb.decoded.field("s158") {
+                Some(Value::Text { text, .. }) => text.clone(),
+                _ => String::new(),
+            };
+            names.push(name);
+            // Boundary polygon pts extraction & shoelace area check.
+            let poly = vb.decoded.field("poly1b0");
+            let pts = extract_poly_pts(poly);
+            assert!(pts.len() >= 3, "room polygon has >=3 vertices");
+            let area_m2 = shoelace_mm2(&pts).abs() / 1e6;
+            assert!(area_m2 > 0.5, "room area > 0.5 m², got {area_m2}");
+        }
+        assert!(names.iter().any(|n| n == "餐厅") && names.iter().any(|n| n == "厨房"),
+            "decoded real Chinese room names: {names:?}");
+
+        // Rename a room's native s158 (room name) and persist to disk.
+        let pick_idx = names.iter().position(|n| n == "储藏").unwrap_or(0);
+        let target_h = spaces[pick_idx].handle.clone();
+        let new_room_name = "储藏间";
+        let mut ov = BTreeMap::new();
+        ov.insert("s158".to_string(), Value::Text { text: new_room_name.to_string(), raw: Vec::new() });
+        let mut doc = load_doc(&src).unwrap();
+        let rep = patch_custom_entity(&mut doc, &target_h, &ws.join("schema/classes"), &ov)
+            .expect("native room name s158 patch must pass self-verification");
+        assert!(rep.new_text_bits != rep.old_text_bits || !rep.changed.is_empty());
+
+        let out_dwg = tmp.join("out.dwg");
+        save_dwg(&doc, &out_dwg).unwrap();
+        let b_after = crate::filer::bodies(&out_dwg, None).unwrap();
+        assert_eq!(b_after.len(), b0.len());
+        for orig_b in &b0 {
+            let new_b = b_after.iter().find(|x| x.handle == orig_b.handle).unwrap();
+            if orig_b.handle == target_h {
+                let vb = verified_body_schema(&reg, "TCH_SPACE", &new_b.main, &new_b.text, &opts).unwrap();
+                let got = match vb.decoded.field("s158") {
+                    Some(Value::Text { text, .. }) => text.clone(),
+                    _ => String::new(),
+                };
+                assert_eq!(got, new_room_name, "room name persisted in native TCH_SPACE on disk");
+            } else {
+                assert!(new_b.main == orig_b.main && new_b.text == orig_b.text, "untouched room bitstreams unchanged");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn kv<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+        if let Value::Object(pairs) = v {
+            pairs.iter().find(|(k, _)| k == key).map(|(_, val)| val)
+        } else {
+            None
+        }
+    }
+
+    fn extract_poly_pts(v: Option<&Value>) -> Vec<(f64, f64)> {
+        let mut out = Vec::new();
+        let Some(v) = v else { return out; };
+        let Some(pts_val) = kv(v, "pts") else { return out; };
+        let Value::Array(items) = pts_val else { return out; };
+        for it in items {
+            if let Some(Value::Point2(p)) = kv(it, "xy") {
+                out.push((p[0], p[1]));
+            }
+        }
+        out
+    }
+
+    fn shoelace_mm2(pts: &[(f64, f64)]) -> f64 {
+        let n = pts.len();
+        if n < 3 { return 0.0; }
+        let mut a = 0.0;
+        for i in 0..n {
+            let (x1, y1) = pts[i];
+            let (x2, y2) = pts[(i + 1) % n];
+            a += x1 * y2 - x2 * y1;
+        }
+        a / 2.0
+    }
+}
+

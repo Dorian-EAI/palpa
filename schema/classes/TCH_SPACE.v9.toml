@@ -1,0 +1,100 @@
+# Tianzheng TDbSpace (DXF `TCH_SPACE`) — v9 / s16 wire format (AC1027 saved by AutoCAD 2024 + T20V8).
+#
+# Derived directly from tools/arx/sim_space_v9.py (ARX TDbSpace::dwgInFields 0x2bcd70
+# v=8 branch, TEntityBase v=9 s=16). In v9 numeric helpers are `sv` (value strings in
+# text stream); strings are `stu` (TU strings in text stream, writable via
+# encode_text_stream overrides); Point3d and TGGePoly2D remain raw main bits.
+# Cross-check: `python3 tools/arx/sim_space_v9.py` fits 14/14 records of
+# out/exp_space/space-base.dwg exact on BOTH main and text streams.
+
+schema = 1
+class = "TCH_SPACE"
+variant = "v9"
+dxf_name = "TCH_SPACE"
+cpp_name = "TDbSpace"
+app = "TArch"
+status = "confirmed"
+versions = ["1027v9"]
+notes = "v9/s16 format (T20V8 + AC2024): sim_space_v9.py 14/14 exact main+text; room no s150, name s158 (rewritable stu), raw boundary polygon poly1b0"
+fields = [
+  { name = "eb_version", type = "u8", reader = "rc", doc = "9" },
+  { name = "eb_s", type = "u8", reader = "rc", doc = "16: versioned helpers use text stream" },
+  { name = "eb_d1", type = "f64", reader = "sv" },
+  { name = "eb_d2", type = "f64", reader = "sv" },
+  { name = "eb_flag", type = "u8", reader = "sv" },
+  { name = "eb_list1_cnt", type = "u8", reader = "sv", if = "eb_flag & 1 != 0" },
+  { name = "eb_list2_cnt", type = "u8", reader = "sv", if = "eb_flag & 2 != 0" },
+  { name = "fields_count", type = "i32", reader = "bl" },
+  { name = "field_items", type = "group", reader = "group", repeat = "fields_count", doc = "TEntityFields items", fields = [
+      { name = "name", type = "string", reader = "stu" },
+      { name = "tag", type = "i16", reader = "bs" },
+      { name = "v_bool", type = "bool", reader = "bit", if = "tag == 0" },
+      { name = "v_i8", type = "u8", reader = "rc", if = "tag == 1 || tag == 2" },
+      { name = "v_u8", type = "u8", reader = "rc", if = "tag == 3" },
+      { name = "v_i16", type = "i16", reader = "bs", if = "tag == 4" },
+      { name = "v_u16", type = "u16", reader = "bs", if = "tag == 5" },
+      { name = "v_i32", type = "i32", reader = "bl", if = "tag == 6 || tag == 7" },
+      { name = "v_str", type = "string", reader = "stu", if = "tag == 101" },
+      { name = "v_f64", type = "f64", reader = "bd", if = "tag == 200" },
+    ] },
+  { name = "xd_begin", type = "string", reader = "stu", doc = "TDBXDATAMAP_BLOCK_BEGIN_" },
+  { name = "xd_end", type = "string", reader = "stu", doc = "TDBXDATAMAP_BLOCK_END_" },
+  { name = "eb_tail", type = "string", reader = "stu", doc = "TEntityBase GUID tail string" },
+  { name = "v", type = "u8", reader = "rc", doc = "8 (v>7 branch)" },
+  { name = "s", type = "u8", reader = "rc", doc = "16" },
+  { name = "u130", type = "u16", reader = "sv", doc = "room index (UInt16_v)" },
+  { name = "pt138", type = "point3", reader = "bd", doc = "+0x138 label anchor Point3d (raw)" },
+  { name = "s150", type = "string", reader = "stu", doc = "+0x150 room number string (e.g. 1001)" },
+  { name = "s158", type = "string", reader = "stu", doc = "+0x158 room name string (e.g. 餐厅/厨房)" },
+  { name = "d160", type = "f64", reader = "sv" },
+  { name = "d168", type = "f64", reader = "sv" },
+  { name = "d170", type = "f64", reader = "sv" },
+  { name = "d178", type = "f64", reader = "sv" },
+  { name = "d180", type = "f64", reader = "sv" },
+  { name = "d188", type = "f64", reader = "sv" },
+  { name = "d190", type = "f64", reader = "sv" },
+  { name = "d198", type = "f64", reader = "sv" },
+  { name = "d1a0", type = "f64", reader = "sv" },
+  { name = "d1a8", type = "f64", reader = "sv" },
+  { name = "poly1b0", type = "group", reader = "group", doc = "+0x1b0 boundary polygon (raw main bits)", fields = [
+      { name = "pver", type = "u8", reader = "rc" },
+      { name = "npts", type = "u16", reader = "bs" },
+      { name = "pts", type = "group", reader = "group", repeat = "npts", fields = [
+          { name = "xy", type = "point2", reader = "rd" },
+          { name = "d", type = "f64", reader = "bd" },
+        ] },
+    ] },
+  { name = "u288", type = "u8", reader = "sv" },
+  { name = "d298", type = "f64", reader = "sv" },
+  { name = "d2a0", type = "f64", reader = "sv" },
+  { name = "d2a8", type = "f64", reader = "sv" },
+  { name = "cnt2", type = "u8", reader = "sv", doc = "soft-pointer count (handles in handle stream)" },
+  { name = "d300", type = "f64", reader = "sv" },
+  { name = "d308", type = "f64", reader = "sv" },
+  { name = "d310", type = "f64", reader = "sv" },
+  { name = "d318", type = "f64", reader = "sv" },
+  { name = "d320", type = "f64", reader = "sv" },
+  { name = "s328", type = "string", reader = "stu" },
+  { name = "s330", type = "string", reader = "stu" },
+  { name = "u338", type = "u32", reader = "sv" },
+  { name = "i33c", type = "i32", reader = "sv" },
+  { name = "s340", type = "string", reader = "stu" },
+  { name = "u348", type = "u16", reader = "sv" },
+  { name = "d358", type = "f64", reader = "sv" },
+  { name = "d360", type = "f64", reader = "sv" },
+  { name = "u3e8", type = "u8", reader = "sv" },
+  { name = "s3f0", type = "string", reader = "stu" },
+  { name = "n1", type = "i32", reader = "sv" },
+  { name = "n2", type = "i32", reader = "sv" },
+  { name = "cntp", type = "u16", reader = "sv", doc = "+0x240 polygon count (UInt16_v)" },
+  { name = "polys240", type = "group", reader = "group", repeat = "cntp", fields = [
+      { name = "pver", type = "u8", reader = "rc" },
+      { name = "npts", type = "u16", reader = "bs" },
+      { name = "pts", type = "group", reader = "group", repeat = "npts", fields = [
+          { name = "xy", type = "point2", reader = "rd" },
+          { name = "d", type = "f64", reader = "bd" },
+        ] },
+    ] },
+  { name = "d280", type = "f64", reader = "sv" },
+  { name = "d2b8", type = "f64", reader = "sv" },
+]

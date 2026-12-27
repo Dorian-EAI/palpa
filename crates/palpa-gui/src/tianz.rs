@@ -385,7 +385,7 @@ fn anchor_of(
     if let (Some(x), Some(y)) = (num("insert_x"), num("insert_y")) {
         return Some((x, y));
     }
-    for k in ["pt138", "pt1b8"] {
+    for k in ["pt138", "pt1b8", "insert_pt"] {
         if let Some(p) = json_point2(fields.get(k)) {
             return Some(p);
         }
@@ -395,4 +395,48 @@ fn anchor_of(
         (w.start[0] + w.end[0]) / 2.0,
         (w.start[1] + w.end[1]) / 2.0,
     ))
+}
+
+/// Extract `TCH_SPACE` boundary polygon (`poly1b0.pts[].xy`) from decoded JSON fields.
+pub fn space_polygon_of(fields: &BTreeMap<String, Value>) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    if let Some(pts) = fields.get("poly1b0").and_then(|v| v.get("pts")).and_then(|v| v.as_array()) {
+        for item in pts {
+            if let Some(xy) = item.get("xy").and_then(|v| v.as_array()) {
+                if xy.len() >= 2 {
+                    if let (Some(x), Some(y)) = (xy[0].as_f64(), xy[1].as_f64()) {
+                        out.push((x, y));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Shoelace polygon area in mm² (unsigned magnitude).
+pub fn polygon_area_mm2(pts: &[(f64, f64)]) -> f64 {
+    let n = pts.len();
+    if n < 3 {
+        return 0.0;
+    }
+    let mut a = 0.0;
+    for i in 0..n {
+        let (x1, y1) = pts[i];
+        let (x2, y2) = pts[(i + 1) % n];
+        a += x1 * y2 - x2 * y1;
+    }
+    (a / 2.0).abs()
+}
+
+/// Native room net area in m² computed from its decoded boundary polygon.
+pub fn space_area_m2(o: &TchObject) -> Option<f64> {
+    if o.class != "TCH_SPACE" {
+        return None;
+    }
+    let pts = space_polygon_of(&o.fields);
+    if pts.len() < 3 {
+        return None;
+    }
+    Some(polygon_area_mm2(&pts) / 1e6)
 }

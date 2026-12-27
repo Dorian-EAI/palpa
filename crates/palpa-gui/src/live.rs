@@ -412,6 +412,8 @@ pub fn apply_layer_cmd(
 pub enum PlaceStep {
     /// Input accepted, more clicks needed (e.g. wall start point taken). Not a failure.
     Progress(String),
+    /// Non-TCH standard geometry symbol placed; no TchObject appended.
+    SymbolPlaced(Box<crate::symbols::SymInstance>, String),
     /// New object appended to `objects` at `index`.
     Placed { index: usize, message: String },
     /// Input rejected without changing geometry; message explains why.
@@ -434,6 +436,7 @@ pub enum PlaceJob {
         p: StairParams,
         start: Option<(f64, f64)>,
     },
+    Symbol(crate::symbols::SymPlace),
 }
 
 impl PlaceJob {
@@ -443,6 +446,7 @@ impl PlaceJob {
             PlaceJob::Opening { .. } => "门窗",
             PlaceJob::Column { .. } => "柱",
             PlaceJob::Stair { .. } => "楼梯",
+            PlaceJob::Symbol(sp) => sp.kind.title(),
         }
     }
 
@@ -475,6 +479,7 @@ impl PlaceJob {
                 "放置双跑楼梯几何：已取起点 ({:.0}, {:.0})，请点击【一跑方向点】",
                 s.0, s.1
             ),
+            PlaceJob::Symbol(sp) => sp.prompt_text(),
         }
     }
 
@@ -509,6 +514,7 @@ impl PlaceJob {
                 (segs, Vec::new())
             }
             PlaceJob::Stair { .. } => (Vec::new(), Vec::new()),
+            PlaceJob::Symbol(sp) => sp.preview(cursor),
         }
     }
 
@@ -525,6 +531,9 @@ impl PlaceJob {
     ) -> PlaceStep {
         *seq += 1;
         let handle = format!("NEW-{:03}", *seq);
+        if let PlaceJob::Symbol(sp) = self {
+            return sp.click(world, drawing, cad_doc);
+        }
         if let PlaceJob::Opening { p } = self {
             if p.count > 1 {
                 return click_opening_batch(p, world, objects, seq, drawing, cad_doc);
@@ -644,6 +653,7 @@ impl PlaceJob {
                     edit: crate::tianz::EditState { applied_angle_deg: p.angle, ..Default::default() },
                 }
             }
+            PlaceJob::Symbol(_) => unreachable!("handled at click() entry"),
             PlaceJob::Stair { p, start } => {
                 if p.first <= 0 || p.second < 0 || p.tread <= 0.0 || p.flight <= 0.0 {
                     return PlaceStep::Rejected("楼梯步数/踏步宽/梯段宽参数非法".into());
@@ -1287,6 +1297,13 @@ pub fn transform_drawing_entities(
                     }
                 }
                 n += 1;
+            }
+            EntityKind::Text(t) => {
+                if let Some((nx, ny)) = f(t.insert.x, t.insert.y) {
+                    t.insert.x = nx;
+                    t.insert.y = ny;
+                    n += 1;
+                }
             }
             _ => {}
         });
@@ -2214,6 +2231,88 @@ mod tests {
         tianz_ui::apply_dialog(&tianz_ui::ActiveDialog::Column(cp), &mut col).unwrap();
         let (bw, bd) = col.outline.as_ref().unwrap().bbox();
         assert!((bw - 900.0).abs() < 1e-3 && (bd - 600.0).abs() < 1e-3, "90° rotation swaps bbox to (900,600), got ({bw},{bd})");
+    }
+
+
+    #[test]
+    fn gui_loads_14_native_rooms_with_area_and_quick_edits_room_text_dim_and_block() {
+        let ws = writeback::workspace_root();
+        let schema_dir = crate::tianz::schema_dir();
+
+        // ── A. space-base.dwg native rooms via GUI tianz::load & property_groups ──
+        let real_sp = ws.join("out/exp_space/space-base.dwg");
+        if real_sp.exists() {
+            let tmp = std::env::temp_dir().join(format!("palpa-rooms-gui-{}", std::process::id()));
+            let _ = std::fs::create_dir_all(&tmp);
+            let src_sp = tmp.join("space.dwg");
+            std::fs::copy(&real_sp, &src_sp).unwrap();
+            let objs = crate::tianz::load(&src_sp).unwrap();
+            let rooms: Vec<&crate::tianz::TchObject> = objs.iter().filter(|o| o.class == "TCH_SPACE").collect();
+            assert_eq!(rooms.len(), 14, "GUI tianz::load must surface all 14 native rooms");
+            for r in &rooms {
+                assert!(r.verified);
+                assert!(crate::tianz::space_area_m2(r).is_some_and(|a| a > 0.5));
+                let pg = tianz_ui::property_groups(r);
+                let flat: Vec<&(String, String)> = pg.iter().flat_map(|(_, rows)| rows.iter()).collect();
+                assert!(flat.iter().any(|(k, _)| k == "房间名称"), "property panel has room name field: {flat:?}");
+                assert!(flat.iter().any(|(k, _)| k == "轮廓实算净面积"), "property panel shows computed area");
+            }
+            let non_empty_names = rooms.iter().filter(|r| tianz_ui::json_text_of(r.fields.get("s158")).is_some_and(|s| !s.is_empty())).count();
+            assert!(non_empty_names >= 12, ">=12 rooms have non-empty names, got {non_empty_names}");
+            // Native rename of a named room + save non-clobbering copy + disk verify.
+            let mut native_doc = palpa_dwg::writeback::load_doc(&src_sp).unwrap();
+            let r_named = rooms.iter().find(|r| tianz_ui::json_text_of(r.fields.get("s158")).is_some_and(|s| !s.is_empty())).unwrap();
+            let r0_h = r_named.handle.clone();
+            let mut ov = BTreeMap::new();
+            ov.insert("s158".to_string(), palpa_codec::Value::Text { text: "起居室PLUS".into(), raw: vec![] });
+            palpa_dwg::writeback::patch_custom_entity(&mut native_doc, &r0_h, &schema_dir, &ov).unwrap();
+            let (out_p, _, _) = save_native_dwg_verified(&native_doc, Some(&src_sp), &[]).unwrap();
+            let rb = palpa_dwg::filer::bodies(&out_p, None).unwrap();
+            let reg = palpa_schema::Registry::load_dir(&schema_dir).unwrap();
+            let b_after = rb.iter().find(|b| b.handle == r0_h).unwrap();
+            let vb = palpa_dwg::writeback::verified_body_schema(&reg, "TCH_SPACE", &b_after.main, &b_after.text, &palpa_codec::DecodeOptions::new(1027)).unwrap();
+            let got_name = match vb.decoded.field("s158") { Some(palpa_codec::Value::Text { text, .. }) => text.clone(), _ => String::new() };
+            assert_eq!(got_name, "起居室PLUS");
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
+
+        // ── B. TCH_DIMENSION2 measured values edit & TCH_BLOCK_INSERT rotation edit ──
+        let real_t1 = ws.join("out/exp_space/t1-src.dwg");
+        if real_t1.exists() {
+            let mut doc = palpa_dwg::writeback::load_doc(&real_t1).unwrap();
+            let reg = palpa_schema::Registry::load_dir(&schema_dir).unwrap();
+            let bodies = palpa_dwg::filer::bodies(&real_t1, None).unwrap();
+            let opts = palpa_codec::DecodeOptions::new(1027);
+            let dim_b = bodies.iter().find(|b| b.class == "TCH_DIMENSION2").unwrap();
+            let vb = palpa_dwg::writeback::verified_body_schema(&reg, "TCH_DIMENSION2", &dim_b.main, &dim_b.text, &opts).unwrap();
+            let old_vals = match vb.decoded.field("values") { Some(palpa_codec::Value::Array(a)) => a.clone(), _ => panic!("values array") };
+            let new_val0 = 4321.0;
+            let mut new_arr = old_vals.clone();
+            new_arr[0] = palpa_codec::Value::Float(new_val0);
+            let mut ov_d = BTreeMap::new();
+            ov_d.insert("values".to_string(), palpa_codec::Value::Array(new_arr));
+            palpa_dwg::writeback::patch_custom_entity(&mut doc, &dim_b.handle, &schema_dir, &ov_d).expect("dimension values patch must verify");
+
+            let blk_b = bodies.iter().find(|b| b.class == "TCH_BLOCK_INSERT").unwrap();
+            let mut ov_b = BTreeMap::new();
+            ov_b.insert("rotation".to_string(), palpa_codec::Value::Float(std::f64::consts::FRAC_PI_2));
+            palpa_dwg::writeback::patch_custom_entity(&mut doc, &blk_b.handle, &schema_dir, &ov_b).expect("block rotation patch must verify");
+
+            let tmp = std::env::temp_dir().join(format!("palpa-dimb-{}.dwg", std::process::id()));
+            palpa_dwg::writeback::save_dwg(&doc, &tmp).unwrap();
+            let after = palpa_dwg::filer::bodies(&tmp, None).unwrap();
+            let adb = after.iter().find(|b| b.handle == dim_b.handle).unwrap();
+            let vbd = palpa_dwg::writeback::verified_body_schema(&reg, "TCH_DIMENSION2", &adb.main, &adb.text, &opts).unwrap();
+            match vbd.decoded.field("values") {
+                Some(palpa_codec::Value::Array(a)) => assert!((a[0].as_f64().unwrap() - new_val0).abs() < 1e-6, "dimension value persisted on disk"),
+                _ => panic!("values after"),
+            }
+            let abb = after.iter().find(|b| b.handle == blk_b.handle).unwrap();
+            let vbb = palpa_dwg::writeback::verified_body_schema(&reg, "TCH_BLOCK_INSERT", &abb.main, &abb.text, &opts).unwrap();
+            let rot = vbb.decoded.field("rotation").and_then(|v| v.as_f64()).unwrap();
+            assert!((rot - std::f64::consts::FRAC_PI_2).abs() < 1e-9, "block rotation persisted on disk");
+            let _ = std::fs::remove_file(&tmp);
+        }
     }
 
 }

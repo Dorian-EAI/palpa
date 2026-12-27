@@ -266,3 +266,46 @@ python3 tools/arx/winres.py strings out/arx/sys24x64/tch_kerncmd.arx --json out/
 - **61 条转发映射**不写 61 个重复测试，用**一个循环测试**断言所有目标命令（含脚本首词）在 CADCraft 注册表真实存在且别名无重复。
 - 截图证据：`out/gui-rea/14-wall-stretch-inplace-native.png`（原地拉开面线+右栏已改值+原生计数）、`15-stair-place-geometry.png`（双跑楼梯平面几何与参数面板）、`16-forward-cmd-list.png`（`↗` 转发标记与 QDIM 真实进入 CADCraft 命令行 `Command: QDIM` 并取消）。
 
+### 七版（2026-12-28 凌晨）：原生文字/房间名/图块变换/标注值改写、原生房间接入、建筑轴网与二维符号生成器
+
+本轮把边界里**有真实 schema 与反编译证据支撑**的原生对象读写继续啃下，并补齐建筑二维符号与轴网生成。全工作区 **178 passed / 0 failed / 0 warnings**。
+
+#### 1. 两份新补齐并逐位验证的原生 schema（main + text 双闭合）
+- **`schema/classes/TCH_TEXT.textstr.toml`**（`variant = "textstr"`, `versions = ["1027"]`）：原标准版 `TCH_TEXT.toml` 只闭合了 main 流（312 位），文字内容在文本流里未建模。实测 `t1-src.dwg` 全部 30 条记录的文本流恰好是 **3 个 `TU` 字符串**（`TDBXDATAMAP_BLOCK_BEGIN_`、`TDBXDATAMAP_BLOCK_END_`、文字内容 `text_str`）+ 末尾 2 位零填充。补入这 3 个 `stu` 字段后：
+  - 30/30 条记录 main+text 经 `roundtrip_with_text` **逐位闭合**（解出「玄关」「家庭起居室」「卧室」「储藏」「无边泳池」「空中庭院」「户型面积：315㎡」「上」「下」等真实文字）；
+  - 原生改写 `text_str` 写盘重读验证：目标 `TCH_TEXT` 的 `text_str` 变成新字符串、`insert_x` 不变、**其余 29 条 `main`/`text` 位流逐字节不变**。
+- **`schema/classes/TCH_SPACE.v9.toml`**（`variant = "v9"`, `versions = ["1027v9"]`）：按 `tools/arx/sim_space_v9.py`（ARX `TDbSpace::dwgInFields 0x2bcd70` v=8 分支，`sim_space_v9.py` 14/14 exact 拟合）逐字段转写（`s150` 房间编号 `stu`、`s158` 房间名称 `stu`、`pt138` 标签锚点 raw Point3d、`poly1b0` 原生边界多边形 raw `rd`/`bs`、其余数值 `sv`）：
+  - `space-base.dwg` 14 个原生房间全部通过 `verified_body_schema` main+text 逐位闭合；
+  - 原生改写房间名称 `s158`（例如「储藏」→「储藏间」）写盘重读验证持久化，其余 13 个房间位流逐字节不变。
+- **`verified_body_schema` 选择策略升级**：当记录有非空文本流时，优先采用**同时闭合文本流（含 `sv`/`stu` reader）**的 schema 变体；对含文本流字段的 schema 若 main+text 未闭合不再退回 main-only 结果。这使 GUI 解码出的 `TCH_TEXT` 自带 `text_str`、v9 `TCH_SPACE` 正常解码（`space-base` 在 GUI 打开后对象列表 `verified` 数由原先大幅提升到 284，包含全部 14 个原生房间）。
+
+#### 2. 右栏「原生字段改写（写原生 TCH 位流）」面板（选中即改真原生记录）
+在右栏「特性」滚动区内新增原生改写组件（全部走 `patch_custom_entity` 全套字段/文本流自校验 + 写入待保存 `cad_doc` + 左栏「另存 DWG」非覆盖落盘）：
+- `TCH_TEXT`（标准 `textstr` 或 v9，含 `text_str`）：改写**原生文字内容** `text_str`（v9 也支持）。
+- `TCH_SPACE`（v9）：改写**原生房间名称** `s158`。
+- `TCH_BLOCK_INSERT`（标准与 v9）：改写**插入点 `insert_pt`、旋转角 `rotation`（度→弧度）、缩放 `scale_x`**（仅当对应字段在原对象解码字段表中存在才写入）。
+- `TCH_DIMENSION2`（标准 `values` 或 v9 `list170` 简单浮点数组）：改写**首段标注数值**（`values` 注释实证为 `+0x170 measured values — equal to the T3 PUB_DIM MTEXT labels`），已写盘重读测试验证磁盘上标注值持久化。
+- **诚实提示**：原生字段在 DWG 记录里已真实改变并经重读验证；天正 DWG 同时保存了二维代理显示图形（proxy graphics），未装天正解释器的查看器看的是代理图形缓存，**在天正宿主打开后可能需要重生成（REGEN）刷新外观，或天正按关联几何重测覆盖标注值**（界面文案与本文均已注明，本机 macOS 无天正宿主未实测打开）。
+
+#### 3. 房间 `TCH_SPACE` 专用功能（5 条命令真接原生对象，替代原基础 AREA 转发）
+- 右栏 `TCH_SPACE` 专属中文特性：房间编号（`s150`）、房间名称（`s158`）、**轮廓实算净面积 m²**（用原生 `poly1b0` 多边形顶点 Shoelace 公式精确计算，不猜测面积标量）、边界顶点数、标签锚点。
+- `TSpArea` 查询面积 / `TApartArea` 套内面积 / `TUpdSpace` 搜索房间：打开「原生房间面积表」窗口（列出全部房间的编号、名称、实算面积 m²、顶点数与「定位选中」按钮，底部合计总面积；空房间名如实留空，不编造名称）。若当前图没有 `TCH_SPACE`（如默认 `t1-src.dwg` 房间用文字标签表达），如实说明并提供一键「打开含 14 个原生房间的样图 space-base.dwg」按钮。
+- `TSpOutline` 房间轮廓：生成房间边界线到画布与待保存 DWG 的 `ROOM_POLY` 图层（选中房间则只生成选中房间，否则全部）。
+- `TPlusText` 面积累加：开启累加模式后，点选画布或列表中的原生房间自动去重累加其净面积，状态栏实时显示累计面积与房间数，Esc 或再次点击命令结束并输出合计。
+
+#### 4. 二维建筑符号与轴网生成器（`crates/palpa-gui/src/symbols.rs`）
+生成标准 CAD 图元（`LINE`/`CIRCLE`/`TEXT`）写入画布指定图层并同步 `cad_doc`（已测试写盘重读后文字字符串与图层归属持久化，圆内轴号 `Center+Middle` 精确居中）：
+- **轴网与轴号（2 条取点生成 + 3 条立即管理）**：
+  - `TRectAxis` 绘制轴网（参数框支持开间/进深列表与 `3*3600` 倍数写法、起始 X/Y 轴号、出头长度、圆半径、字高；点画布基准左下角）生成横纵轴线（`AXIS` 层）和四边轴号圆与文字（`AXIS_LABEL` 层，字母轴号按 GB/T 50001 惯例**跳过 I/O/Z**）。
+  - `TSingleAxis` 单轴绘制（两点 + 末端轴号圆文字）。
+  - `TReAxisNo` 重排轴号：按 X 重编数字组、按 Y 从下往上重编字母组（跳 I/O/Z），画布与 `cad_doc` 文字同步改。
+  - `TShowLabel` 轴号隐现：切换 `AXIS_LABEL` 图层开关；`TDelLabel` 删除轴号：删除 `AXIS_LABEL` 图层图元（画布与 `cad_doc` 同步，可撤销）。
+- **建筑符号（8 种取点生成，画布+DWG 双写）**：`TDrawingName` 图名标注（图名+比例+双下划线）、`TMElev` 标高标注（标准倒三角+横线+`x.xxx` 三位小数文字，连续放置）、`TNorthThumb` 画指北针（外圆+指针三角+`N`）、`TSymmetry` 画对称轴（长划点划链+两端双平行短杠）、`TSymbCut` 加折断线（标准 Z 形折断线）、`TSection` 剖切符号（位置粗划+方向引出线+编号）、`TPOINTINDEX` 指向索引（分半圆+上下编号文字）、`TINSIGHT` 内视符号。
+- **符号编辑与视图（4 条立即命令）**：`TChangeValElev` 标高改值（参数框输入新标高 m，修改已放置标高符号的文字）；`TSymbAlign` 符号对齐 / `TArrangeElev` 标高对齐（对本次放置的符号实例整组线段/圆/文字平移对齐基准 Y，画布与 `cad_doc` 同步）；`TMONO` 图变单色 / `TResColor` 颜色恢复——实现为**画布图层显示单色预览开关**（首次开启保存颜色快照，不修改 `cad_doc` 图层颜色，因此另存的 DWG 保持原色，不会破坏文件颜色数据）。
+- **诚实边界**：这批轴网与符号是**标准 CAD 几何表达**（与 T3 图形同级，任何 CAD 都能直接显示和编辑），不是参数化原生 `TCH` 符号类实例（`TCH_AXIS_LABEL`/`TCH_ELEVATION` 等本机实例的 1027 版未闭合 schema，不伪造）。
+
+#### 5. 命令接入总量与剩余未做清单（不含糊）
+- 左栏 `▌` 原生/参数/专用算法接入由 **16 条增至 39 条**；`↗` 基础 CAD 等价转发为 **58 个唯一别名（左栏 68 个条目）**；合计左栏**可执行 107 个目录条目**（顶部实时显示「可执行 107（原生 39 + 转发）」）。
+- 其余 **321 个目录条目未接入**（点击如实提示）：集中在依赖三维建筑信息模型或专有内核的模块——建筑立面/剖面三维投影生成（`TBudElev`/`TBudSect` 等，二维硬画就是假图）、三维屋顶与老虎窗造型、天正三维实体布尔/放样/旋转造型、日照分析与节能分析内核、门窗三维库/构件库管理、转 Word/Excel/WPS 的双向排版转换、工程管理与批量拆图系统等。这些需要 Windows 天正运行环境与 `.arx` 深度逆向，本轮不伪造实现。
+- 实证截图：`out/gui-rea/17-native-rooms-area-table-and-rename.png`（`space-base.dwg` 14 个原生房间面积表、右栏餐厅 17.83 m² 属性与原生改名面板）、`18-generated-axis-grid-and-elev-symbols.png`（画布生成的完整轴网、居中轴号、标高与图名符号）。
+
