@@ -105,7 +105,7 @@ impl PalpaWindow {
             Some(tianz_ui::WiredCommand::Dialog(kind)) => {
                 self.open_dialog(kind);
                 self.status = format!(
-                    "{}（{}）：「{}」参数框（REA）",
+                    "{}（{}）：「{}」参数框",
                     label,
                     command,
                     kind.label()
@@ -158,7 +158,7 @@ impl PalpaWindow {
             }
             None => {
                 self.status = format!(
-                    "{}（{}）：已登记于 REA 命令表，Palpa 未接入执行",
+                    "{}（{}）：已登记于 Palpa 命令表，暂未接入执行",
                     label, command
                 );
                 self.push_history(self.status.clone());
@@ -206,10 +206,7 @@ impl PalpaWindow {
             )
             .show(ui, |ui| {
                 tianz_ui::apply_theme(ui);
-                ui.horizontal(|ui| {
-                    ui.heading(egui::RichText::new("Palpa").size(17.0).color(ACCENT).strong());
-                    ui.label(egui::RichText::new("REA").small().color(TEXT_WEAK));
-                });
+                ui.heading(egui::RichText::new("Palpa").size(17.0).color(ACCENT).strong());
                 tianz_ui::logo_gradient_bar(ui, ui.available_width());
                 ui.label(
                     egui::RichText::new(format!(
@@ -451,7 +448,7 @@ impl PalpaWindow {
         if let Some(kind) = open_command {
             let selected = self.selected.and_then(|i| self.objects.get(i));
             self.dialog = Some(tianz_ui::ActiveDialog::for_kind(kind, selected));
-            self.status = format!("已打开「{}」参数框（REA）", kind.label());
+            self.status = format!("已打开「{}」参数框", kind.label());
         }
         if let Some((x, y)) = zoom_to {
             self.zoom_to(x, y);

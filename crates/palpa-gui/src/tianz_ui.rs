@@ -756,7 +756,7 @@ pub fn apply_dialog(dialog: &ActiveDialog, o: &mut TchObject) -> Result<String, 
                 return Err(format!("选中对象 {} 不是门窗（TCH_OPENING）", o.class));
             }
             if p.kind > 1 {
-                return Err("电梯门/墙洞尚未映射到 TDbOpening.kind（REA 仅闭合 0=门 / 1=窗）".into());
+                return Err("电梯门/墙洞尚未映射到 TDbOpening.kind（目前仅支持 0=门 / 1=窗）".into());
             }
             if p.width <= 0.0 || p.height <= 0.0 {
                 return Err("门宽/门高必须大于 0".into());
@@ -823,7 +823,7 @@ fn footer(ui: &mut egui::Ui, source: &str, prefill: Option<&str>) {
         ui.label(egui::RichText::new(note).small().color(TEXT));
     }
     ui.label(
-        egui::RichText::new(format!("REA：{source}"))
+        egui::RichText::new(source.to_string())
             .small()
             .color(TEXT_WEAK),
     );
