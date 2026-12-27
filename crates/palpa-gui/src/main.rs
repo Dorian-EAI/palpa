@@ -9,6 +9,7 @@
 //!   and forwards other input to CADCraft's command line;
 //! - inside: full CADCraft chrome (`self.editor.ui`) with its native theme.
 
+mod forward;
 mod live;
 mod tianz;
 mod tianz_ui;
@@ -60,6 +61,16 @@ impl eframe::App for PalpaWindow {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if self.frames == 1 {
+            if let Ok(st) = self.editor.session.state() {
+                let d = &st.doc;
+                for o in &mut self.objects {
+                    if let Some(w) = &o.wall {
+                        if o.edit.measured_faces.is_none() {
+                            o.edit.measured_faces = live::measure_wall_faces(d, (w.start[0], w.start[1]), (w.end[0], w.end[1]));
+                        }
+                    }
+                }
+            }
             install_cjk_fonts(&ctx);
             ctx.request_repaint();
         }
@@ -77,6 +88,10 @@ impl eframe::App for PalpaWindow {
                 self.status = "已退出放置模式".into();
             } else {
                 self.dialog = None;
+            }
+            if self.editor.session.running.is_some() {
+                self.editor.session.cancel();
+                self.status = "已取消当前 CAD 命令（Esc）".into();
             }
         }
 
@@ -139,8 +154,9 @@ impl PalpaWindow {
         match kind.as_str() {
             "apply_wall" => {
                 let idx = self
-                    .selected
-                    .filter(|i| self.objects.get(*i).and_then(|o| o.wall.as_ref()).is_some())
+                    .objects
+                    .iter()
+                    .position(|o| o.class == "TCH_WALL" && o.wall.is_some() && o.edit.measured_faces.is_some())
                     .or_else(|| self.objects.iter().position(|o| o.wall.is_some()));
                 if let Some(i) = idx {
                     self.selected = Some(i);
@@ -152,8 +168,14 @@ impl PalpaWindow {
                         self.status = msg;
                         self.after_object_edited(Some(i));
                     }
-                    // Open dialog to show updated values alongside redrawn canvas.
-                    self.open_dialog(tianz_ui::DialogKind::Wall);
+                    // Frame the edited wall locally so the redrawn face lines are clearly visible.
+                    if let Some(w) = self.objects[i].wall.as_ref() {
+                        let cx = (w.start[0] + w.end[0]) / 2.0;
+                        let cy = (w.start[1] + w.end[1]) / 2.0;
+                        let seg_l = (w.end[0] - w.start[0]).hypot(w.end[1] - w.start[1]).max(800.0);
+                        self.pending_view = Some((cx, cy, (seg_l * 1.8).max(2400.0), (seg_l * 1.4).max(2000.0), 12));
+                    }
+                    self.status = format!("{}（已原地拉开底图面线，右栏特性同步更新）", self.status);
                 }
             }
             "place_wall" => {
@@ -192,6 +214,38 @@ impl PalpaWindow {
                 self.left_tab = 1;
                 self.run_plan_now();
             }
+            "place_stair" => {
+                let base = self
+                    .objects
+                    .iter()
+                    .find_map(|o| o.wall.as_ref().map(|w| (w.start[0], w.start[1])))
+                    .unwrap_or((0.0, 0.0));
+                let p = tianz_ui::StairParams::default();
+                let mut job = PlaceJob::Stair { p, start: None };
+                let pts = [(base.0 + 1500.0, base.1 - 9000.0), (base.0 + 1500.0, base.1 - 4000.0)];
+                for pt in pts {
+                    let mut step = PlaceStep::Rejected("none".into());
+                    live::edit_drawing_tx(&mut self.editor.session, "放置楼梯几何", |d| {
+                        step = job.click(pt, &mut self.objects, &mut self.place_seq, d, self.cad_doc.as_mut());
+                        matches!(step, PlaceStep::Placed { .. })
+                    });
+                    if let PlaceStep::Placed { index, message } = step {
+                        self.selected = Some(index);
+                        self.status = message;
+                    }
+                }
+                self.pending_view = Some((base.0 + 1500.0 + 1200.0, base.1 - 6000.0, 7000.0, 7000.0, 12));
+            }
+            "forward_cat" => {
+                self.filter.clear();
+                // Open 尺寸标注 and 工具 categories if present.
+                self.open_category = self.categories.iter().position(|c| c.name == "尺寸标注");
+                self.status = "左栏 ▌ 为原生/参数框接入（蓝紫亮色），↗ 为内置 CAD 等价转发（浅紫），灰色为未接入（点击查看原因）".into();
+                // Demonstrate forwarding by starting QDIM on engine, then cancel so canvas is clean for screenshot.
+                let _ = self.editor.cmdline("QDIM");
+                self.status = format!("演示转发验证：已调用 QDIM → CADCraft running={}（截图前已取消复位）", self.editor.session.running.is_some());
+                self.editor.session.cancel();
+            }
             _ => {}
         }
     }
@@ -227,10 +281,35 @@ impl PalpaWindow {
         let handle = self.objects[i].handle.clone();
         let class = self.objects[i].class.clone();
 
+        let mut face_move_note: Option<String> = None;
+        let is_wall = matches!(class.as_str(), "TCH_WALL" | "TCH_CURTAIN_WALL");
+        self.objects[i].edit.base_faces_moved = false;
+        let objects = &mut self.objects;
+        let cad_doc = &mut self.cad_doc;
         live::edit_drawing_tx(&mut self.editor.session, "应用构件参数", |d| {
-            live::sync_object_canvas(d, &mut self.objects[i]);
+            if is_wall {
+                if let Some(w) = objects[i].wall.as_ref() {
+                    let (nl, nr) = (w.faces[0], w.faces[1]);
+                    let res = live::move_wall_face_lines(d, cad_doc.as_mut(), &mut objects[i], nl, nr);
+                    match res {
+                        Ok(m) => {
+                            objects[i].edit.base_faces_moved = true;
+                            face_move_note = Some(m);
+                        }
+                        Err(e) => {
+                            objects[i].edit.base_faces_moved = false;
+                            face_move_note = Some(e);
+                        }
+                    }
+                }
+            }
+            live::sync_object_canvas(d, &mut objects[i]);
             true
         });
+
+        let face_extra = face_move_note
+            .map(|n| format!("；{n}"))
+            .unwrap_or_default();
 
         let native_note = if let Some(doc) = self.cad_doc.as_mut() {
             live::sync_object_native(doc, &mut self.objects[i]);
@@ -245,26 +324,97 @@ impl PalpaWindow {
                         "main_bits": [rep.old_main_bits, rep.new_main_bits],
                         "text_bits": [rep.old_text_bits, rep.new_text_bits],
                     }));
-                    format!(
-                        "；原生 TCH 对象已重编码改写（自校验通过），点左上「另存 DWG」写出副本"
-                    )
+                    "；原生 TCH 对象已重编码改写（自校验通过），点左上「另存 DWG」写出副本".to_string()
                 }
-                Ok(Some(_)) => "；原生参数无净变化（画布几何已同步）".to_string(),
+                Ok(Some(_)) => "；原生参数无净变化".to_string(),
                 Ok(None) => {
                     self.log_event(serde_json::json!({
                         "kind": "new_cad_geometry",
                         "handle": handle,
                         "class": class,
                     }));
-                    "；已写入待保存 DWG 的标准几何图层 PALPA_TCH，点「另存 DWG」生成文件".to_string()
+                    if self.objects[i].edit.base_faces_moved {
+                        "；原生自定义对象参数已同步，墙双线几何已原地改入待保存 DWG，点「另存 DWG」生成文件".to_string()
+                    } else {
+                        "；已写入待保存 DWG 的标准几何图层 PALPA_TCH，点「另存 DWG」生成文件".to_string()
+                    }
                 }
                 Err(e) => format!("；原生写回未执行（{e}）——画布几何已更新，可点「导出 DXF」"),
             }
         } else {
             "；画布几何已更新（非 DWG 来源或无原生文档，请用「导出 DXF」保存）".to_string()
         };
-        self.status = format!("{}{}", self.status, native_note);
+        self.status = format!("{}{}{}", self.status, face_extra, native_note);
         self.push_history(self.status.clone());
+    }
+
+    /// Create real native `TCH_*` instances in `cad_doc` for newly placed objects
+    /// in `before_len..objects.len()` by cloning verified same-class templates.
+    fn clone_native_instances_for_new_range(&mut self, before_len: usize) -> String {
+        let Some(doc) = self.cad_doc.as_mut() else {
+            return String::new();
+        };
+        if before_len >= self.objects.len() {
+            return String::new();
+        }
+        let schema_dir = tianz::schema_dir();
+        let mut tpl_cache: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+        let mut ok_n = 0usize;
+        let mut last_err: Option<String> = None;
+        let mut events = Vec::new();
+        for idx in before_len..self.objects.len() {
+            let class = self.objects[idx].class.clone();
+            if !matches!(class.as_str(), "TCH_WALL" | "TCH_COLUMN" | "TCH_OPENING") {
+                continue;
+            }
+            let tpls = tpl_cache.entry(class.clone()).or_insert_with(|| {
+                palpa_dwg::writeback::find_native_templates(doc, &class, 12)
+            });
+            if tpls.is_empty() {
+                last_err = Some(format!("图中没有可克隆的 {class} 原生模板记录"));
+                continue;
+            }
+            let layer_target = self.objects[idx].layer.clone().filter(|l| l != "PALPA_TCH");
+            let mut cloned = None;
+            for tpl in tpls.iter() {
+                match live::try_clone_native_for_new(doc, &schema_dir, tpl, &mut self.objects[idx], layer_target.as_deref()) {
+                    Ok(rep) => {
+                        cloned = Some(rep);
+                        break;
+                    }
+                    Err(e) => {
+                        last_err = Some(e);
+                    }
+                }
+            }
+            if let Some(rep) = cloned {
+                self.objects[idx].edit.native_tch_handle = Some(rep.new_handle_hex.clone());
+                self.objects[idx].handle = rep.new_handle_hex.clone();
+                self.objects[idx].verified = true;
+                self.objects[idx].layer = Some(rep.layer.clone());
+                events.push(serde_json::json!({
+                    "kind": "native_tch_clone",
+                    "class": class,
+                    "new_handle": rep.new_handle_hex,
+                    "layer": rep.layer,
+                    "changed_fields": rep.changed,
+                }));
+                ok_n += 1;
+            }
+        }
+        let n_events = events.len();
+        for ev in events {
+            self.log_event(ev);
+        }
+        self.native_patch_count += ok_n;
+        let _ = n_events;
+        if ok_n > 0 {
+            format!("；已写入 {ok_n} 个原生 TCH 自定义类新实例到模型空间（自校验通过，点「另存 DWG」落盘）")
+        } else if let Some(e) = last_err {
+            format!("；未生成原生类实例（{e}），已保留标准几何")
+        } else {
+            String::new()
+        }
     }
 
     fn start_place_from_dialog(&mut self, d: tianz_ui::ActiveDialog) {
@@ -272,10 +422,7 @@ impl PalpaWindow {
             tianz_ui::ActiveDialog::Wall(p) => PlaceJob::Wall { p, start: None },
             tianz_ui::ActiveDialog::Opening(p) => PlaceJob::Opening { p },
             tianz_ui::ActiveDialog::Column(p) => PlaceJob::Column { p },
-            tianz_ui::ActiveDialog::Stair(_) => {
-                self.status = "双跑楼梯尚未绑定构件字段，暂不支持画布放置".into();
-                return;
-            }
+            tianz_ui::ActiveDialog::Stair(p) => PlaceJob::Stair { p, start: None },
         };
         let label = job.kind_label();
         self.status = job.prompt_text();
@@ -383,16 +530,45 @@ impl PalpaWindow {
             Some(tianz_ui::WiredCommand::LayerManager) => {
                 let r = self.editor.cmdline("LAYER");
                 self.status = match r {
-                    Some(m) => format!("图层管理（{command}）：{m}（右侧「图层」面板也可直接开关图层）"),
-                    None => "图层管理：已向 CADCraft 命令行发送 LAYER；右侧停靠的「图层」面板可直接开关图层".to_string(),
+                    Some(err) => format!("图层管理（{command}）：启动 LAYER 返回 {err}；可直接用右侧停靠的「图层」面板开关图层"),
+                    None => "图层管理：已执行/启动内置 LAYER（右侧停靠的「图层」面板可直接开关图层）".to_string(),
                 };
                 self.push_history(self.status.clone());
             }
+            Some(tianz_ui::WiredCommand::ExportDxfNow) => {
+                self.export_canvas_dxf();
+            }
             None => {
-                self.status = format!(
-                    "{}（{}）：已登记于 Palpa 命令表，暂未接入执行",
-                    label, command
-                );
+                if let Some(spec) = forward::forward_for(command) {
+                    self.place_job = None;
+                    self.dialog = None;
+                    let script = spec
+                        .script
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| spec.target.to_ascii_uppercase());
+                    let res = self.editor.cmdline(&script);
+                    self.status = match res {
+                        None => format!(
+                            "{}（{command}）→ 内置命令 {}：已启动/执行（{}；在画布取点操作，底部 CADCraft 命令行看提示，回车/空格结束，Esc 取消）",
+                            label, spec.target.to_ascii_uppercase(), spec.note
+                        ),
+                        Some(err) => format!(
+                            "{}（{command}）→ 内置命令 {} 报错：{err}",
+                            label, spec.target.to_ascii_uppercase()
+                        ),
+                    };
+                    self.log_event(serde_json::json!({
+                        "kind": "forward_command",
+                        "palpa_alias": command,
+                        "target": spec.target,
+                        "script": script,
+                    }));
+                } else {
+                    self.status = format!(
+                        "{}（{}）：未接入执行（依赖参数化对象模型/立面投影/专有构件库等未实现模块；左栏彩色 ▌/↗ 标记的命令可直接执行）",
+                        label, command
+                    );
+                }
                 self.push_history(self.status.clone());
             }
         }
@@ -401,6 +577,15 @@ impl PalpaWindow {
     fn run_command_line(&mut self) {
         let raw = self.command_input.trim().to_string();
         self.command_input.clear();
+        if self.editor.session.running.is_some() {
+            let out = self.editor.cmdline(&raw);
+            self.push_history(format!("命令行输入: {raw}"));
+            self.status = match out {
+                Some(err) => format!("输入未接受：{err}"),
+                None => "已输入到当前 CAD 命令（继续取点或回车结束；Esc 取消）".to_string(),
+            };
+            return;
+        }
         if raw.is_empty() {
             return;
         }
@@ -584,9 +769,12 @@ impl PalpaWindow {
                     return;
                 }
 
+                let executable_count = wired_count
+                    + self.categories.iter().flat_map(|c| c.commands.iter())
+                        .filter(|c| tianz_ui::wired(&c.command).is_none() && forward::forward_for(&c.command).is_some()).count();
                 ui.label(
                     egui::RichText::new(format!(
-                        "面板 21 类 · 命令 {total} 条 · 已接入 {wired_count}",
+                        "面板 21 类 · 命令 {total} 条 · 可执行 {executable_count}（原生 {wired_count} + 转发）",
                     ))
                     .small()
                     .color(TEXT_WEAK),
@@ -618,20 +806,32 @@ impl PalpaWindow {
                                 ui.indent(("palpa_tz_cat", ci), |ui| {
                                     for cmd in &category.commands {
                                         let is_wired = tianz_ui::wired(&cmd.command).is_some();
+                                        let fwd = if is_wired {
+                                            None
+                                        } else {
+                                            forward::forward_for(&cmd.command)
+                                        };
                                         let text = if is_wired {
                                             egui::RichText::new(format!("▌ {}", cmd.label))
                                                 .color(ACCENT)
                                                 .strong()
+                                        } else if fwd.is_some() {
+                                            egui::RichText::new(format!("↗ {}", cmd.label))
+                                                .color(egui::Color32::from_rgb(0xB4, 0xA7, 0xFF))
                                         } else {
                                             egui::RichText::new(format!("   {}", cmd.label))
                                                 .color(TEXT_WEAK)
                                         };
+                                        let tip = if is_wired {
+                                            format!("{} [{}]\n● 参数/原生功能已接入", cmd.label, cmd.command)
+                                        } else if let Some(f) = fwd {
+                                            format!("{} [{}]\n↗ 基础 CAD 等价转发（{}）\n{}", cmd.label, cmd.command, f.target, f.note)
+                                        } else {
+                                            format!("{} [{}]\n未接入（依赖参数化对象模型/立面/三维等模块）", cmd.label, cmd.command)
+                                        };
                                         let resp = ui
                                             .add(egui::Button::new(text).frame(false))
-                                            .on_hover_text(format!(
-                                                "{}  [{}]",
-                                                cmd.label, cmd.command
-                                            ));
+                                            .on_hover_text(tip);
                                         if resp.clicked() {
                                             clicked =
                                                 Some((cmd.label.clone(), cmd.command.clone()));
@@ -643,6 +843,12 @@ impl PalpaWindow {
                         }
                     });
                 ui.separator();
+                let n_native = self.categories.iter().flat_map(|c| c.commands.iter()).filter(|c| tianz_ui::wired(&c.command).is_some()).count();
+                let n_fwd = self.categories.iter().flat_map(|c| c.commands.iter()).filter(|c| tianz_ui::wired(&c.command).is_none() && forward::forward_for(&c.command).is_some()).count();
+                ui.label(
+                    egui::RichText::new(format!("可执行 {n_native}/{n_fwd}（▌原生接入 / ↗内置CAD等价）")).small().color(TEXT_WEAK),
+                )
+                .on_hover_text("▌ 参数框/原生对象改写；↗ 转发到内置 CAD 引擎执行基础几何命令；灰色未接入命令点击会如实说明");
                 ui.add(
                     egui::Label::new(egui::RichText::new(&self.status).small().color(ACCENT)).wrap(),
                 );
@@ -761,6 +967,7 @@ impl PalpaWindow {
                 self.log_event(serde_json::json!({
                     "kind": "plan_solve",
                     "feasible": matches!(run.outcome, palpa_plan::Outcome::Feasible(_)),
+                    "panels_in_export": run.panel_count,
                     "summary": self.plan_summary,
                     "length_mm": self.plan_form.length_mm,
                     "n_rooms": self.plan_form.n_rooms,
@@ -1061,6 +1268,7 @@ impl PalpaWindow {
             let wx = world.x;
             let wy = world.y;
             let Some(mut job) = self.place_job.take() else { return };
+            let before_len = self.objects.len();
             let mut step = PlaceStep::Rejected("未执行".into());
             live::edit_drawing_tx(&mut self.editor.session, "放置新构件", |d| {
                 step = job.click(
@@ -1081,7 +1289,8 @@ impl PalpaWindow {
                         "x": wx,
                         "y": wy,
                     }));
-                    self.status = message;
+                    let extra = self.clone_native_instances_for_new_range(before_len);
+                    self.status = format!("{message}{extra}");
                     self.push_history(self.status.clone());
                 }
                 PlaceStep::Progress(msg) => {

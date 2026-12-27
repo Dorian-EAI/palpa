@@ -172,6 +172,8 @@ pub enum WiredCommand {
     ThawSelectedLayer,
     /// 图层管理（打开 CADCraft 图层管理/图层特性）。
     LayerManager,
+    /// 图形导出 TSaveAs：立即导出当前图为非覆盖 DXF 副本。
+    ExportDxfNow,
 }
 
 /// Map a T20V8 command alias to its wired handler. Parameter-window aliases
@@ -193,6 +195,7 @@ pub fn wired(command: &str) -> Option<WiredCommand> {
         "TFreezeLayer" => Some(WiredCommand::FreezeSelectedLayer),
         "TUnFreezeLayer" => Some(WiredCommand::ThawSelectedLayer),
         "TLayerManager" => Some(WiredCommand::LayerManager),
+        "TSaveAs" => Some(WiredCommand::ExportDxfNow),
         _ => None,
     }
 }
@@ -335,12 +338,14 @@ impl WallParams {
             return false;
         };
         self.tab = 0;
-        self.left = w.faces[0];
-        self.right = w.faces[1];
+        let mf = o.edit.measured_faces;
+        self.left = mf.map(|f| f[0]).unwrap_or(w.faces[0]);
+        self.right = mf.map(|f| f[1]).unwrap_or(w.faces[1]);
         self.height = w.height;
         self.prefill = Some(format!(
-            "来自选中墙 {}：左侧宽 {:.3} · 右侧宽 {:.3} · 墙高 {:.0}",
-            o.handle, w.faces[0], w.faces[1], w.height
+            "来自选中墙 {}：左面线 {:.1} · 右面线 {:.1}（{}）· 墙高 {:.0}",
+            o.handle, self.left, self.right,
+            if mf.is_some() { "画布实测面线" } else { "模型参数" }, w.height
         ));
         true
     }
@@ -513,6 +518,34 @@ pub struct StairParams {
     pub gap: f64,
     pub platform: usize,
     pub up: usize,
+    pub prefill: Option<String>,
+}
+
+impl StairParams {
+    pub fn from_selection(selected: Option<&TchObject>) -> Self {
+        let mut p = Self::default();
+        p.set_from(selected);
+        p
+    }
+
+    pub fn set_from(&mut self, selected: Option<&TchObject>) -> bool {
+        let Some(o) = selected.filter(|o| o.class == "TCH_RECTSTAIR") else {
+            self.prefill = None;
+            return false;
+        };
+        let mut got = false;
+        if let Some(v) = field_f64(o, "d140") { self.tread = v; got = true; }
+        if let Some(v) = field_f64(o, "d138") { self.riser = v; got = true; }
+        if let Some(v) = field_f64(o, "u178") { self.first = v as i32; got = true; }
+        if let Some(v) = field_f64(o, "u179") { self.second = v as i32; got = true; }
+        if let Some(v) = field_f64(o, "d148") { self.flight = v; got = true; }
+        if self.first + self.second > 0 { self.total = self.first + self.second; }
+        self.prefill = Some(format!(
+            "来自选中楼梯 {}：踏步 {:.0}×{:.0}，一跑 {} 步，二跑 {} 步",
+            o.handle, self.riser, self.tread, self.first, self.second
+        ));
+        got
+    }
 }
 
 impl Default for StairParams {
@@ -532,6 +565,7 @@ impl Default for StairParams {
             gap: 100.0,
             platform: 0,
             up: 0,
+            prefill: None,
         }
     }
 }
@@ -550,7 +584,7 @@ impl ActiveDialog {
             DialogKind::Wall => ActiveDialog::Wall(WallParams::from_selection(selected)),
             DialogKind::Opening => ActiveDialog::Opening(OpeningParams::from_selection(selected)),
             DialogKind::Column => ActiveDialog::Column(ColumnParams::from_selection(selected)),
-            DialogKind::Stair => ActiveDialog::Stair(StairParams::default()),
+            DialogKind::Stair => ActiveDialog::Stair(StairParams::from_selection(selected)),
         }
     }
 }
@@ -565,6 +599,7 @@ pub fn type_label(o: &TchObject) -> String {
             if opening_kind(o) == 1.0 { "窗".to_string() } else { "门".to_string() }
         }
         "TCH_COLUMN" => "柱".to_string(),
+        "PALPA_STAIR" => "楼梯（平面几何）".to_string(),
         "TCH_TEXT" | "TCH_MTEXT" => "文字".to_string(),
         "TCH_DIMENSION2" => "尺寸标注".to_string(),
         "TCH_SPACE" => "房间".to_string(),
@@ -631,6 +666,9 @@ pub fn property_groups(o: &TchObject) -> Vec<(&'static str, Vec<(String, String)
                 data.push(("插入点".to_string(), point(x, y)));
             }
             data.push(("转角".to_string(), format!("{:.1}°", opening_rotation(o).to_degrees())));
+            if let Some(num) = o.fields.get("palpa_number").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                data.push(("编号".to_string(), num.to_string()));
+            }
             if let Some(d) = field_f64(o, "depth") {
                 data.push(("洞口深".to_string(), mm(d)));
             }
@@ -663,6 +701,44 @@ pub fn property_groups(o: &TchObject) -> Vec<(&'static str, Vec<(String, String)
         "TCH_TEXT" | "TCH_MTEXT" => {
             if let (Some(x), Some(y)) = (field_f64(o, "insert_x"), field_f64(o, "insert_y")) {
                 data.push(("插入点".to_string(), point(x, y)));
+            }
+        }
+        "TCH_RECTSTAIR" => {
+            if let Some(v) = field_f64(o, "d138") {
+                data.push(("踏步高".to_string(), mm(v)));
+            }
+            if let Some(v) = field_f64(o, "d140") {
+                data.push(("踏步宽".to_string(), mm(v)));
+            }
+            if let Some(v) = field_f64(o, "u178") {
+                data.push(("一跑踏步数".to_string(), format!("{:.0}", v)));
+            }
+            if let Some(v) = field_f64(o, "u179") {
+                data.push(("二跑踏步数".to_string(), format!("{:.0}", v)));
+            }
+            if let Some(v) = field_f64(o, "d148") {
+                data.push(("梯段宽".to_string(), mm(v)));
+            }
+            if let Some(arr) = o.fields.get("pt158").and_then(Value::as_array) {
+                let x = arr.first().and_then(Value::as_f64).unwrap_or(0.0);
+                let y = arr.get(1).and_then(Value::as_f64).unwrap_or(0.0);
+                data.push(("原点".to_string(), point(x, y)));
+            }
+        }
+        "PALPA_STAIR" => {
+            data.push(("类型".to_string(), "双跑楼梯平面几何（标准线段）".to_string()));
+            for (k, label) in [
+                ("stair_height", "楼梯高度"),
+                ("first", "一跑步数"),
+                ("second", "二跑步数"),
+                ("riser", "踏步高"),
+                ("tread", "踏步宽"),
+                ("flight", "梯段宽"),
+                ("well", "梯间宽"),
+            ] {
+                if let Some(v) = field_f64(o, k) {
+                    data.push((label.to_string(), mm(v)));
+                }
             }
         }
         _ => {
@@ -812,7 +888,7 @@ pub fn show_dialog(
                 ActiveDialog::Wall(p) => wall_dialog(ui, p, objects, selected, &mut apply, &mut place),
                 ActiveDialog::Opening(p) => opening_dialog(ui, p, objects, selected, &mut apply, &mut place),
                 ActiveDialog::Column(p) => column_dialog(ui, p, objects, selected, &mut apply, &mut place),
-                ActiveDialog::Stair(p) => stair_dialog(ui, p, &mut apply),
+                ActiveDialog::Stair(p) => stair_dialog(ui, p, objects, selected, &mut apply, &mut place),
             }
         });
     let rect = window.map(|w| w.response.rect);
@@ -868,22 +944,24 @@ pub fn apply_dialog(dialog: &ActiveDialog, o: &mut TchObject) -> Result<String, 
             let before = (wall.faces, wall.height);
             wall.faces = [p.left, p.right];
             wall.height = p.height;
-            // Keep blob_raw in sync so native write-back encodes the new faces/height.
+            // Keep blob_raw axis/height in sync for native write-back (do not touch unconfirmed face scalars).
             if let Some(old_hex) = o.fields.get("blob_raw").and_then(Value::as_str) {
                 let hex_str = old_hex.trim_start_matches("0x");
                 let raw: Vec<u8> = (0..hex_str.len() / 2)
-                    .filter_map(|i| u8::from_str_radix(&hex_str[i..i + 2], 16).ok())
+                    .filter_map(|i| u8::from_str_radix(&hex_str[i * 2..i * 2 + 2], 16).ok())
                     .collect();
                 if raw.len() == 85 {
-                    if let Ok(nb) = palpa_dwg::wallgeom::set_wall_faces_height(&raw, [p.left, p.right], p.height) {
-                        o.fields.insert("blob_raw".into(), Value::from(hex_encode(&nb)));
+                    if let Ok(nb) = palpa_dwg::wallgeom::set_wall_axis_height(&raw, (wall.start[0], wall.start[1]), (wall.end[0], wall.end[1]), p.height) {
+                        let hs_new = hex_encode(&nb);
+                        o.fields.insert("blob_raw".into(), Value::from(hs_new));
                     }
                 }
             }
             o.modified = true;
+            o.edit.base_faces_moved = false;
             Ok(format!(
-                "已写入对象模型：{} 左宽 {:.1}→{:.1}，右宽 {:.1}→{:.1}，墙高 {:.0}→{:.0}（墙高为竖向尺寸，平面双线间距随左/右宽变化；面宽标量沿用 blob 0x4d/0x45 映射，材料/用途/防火/底高未映射）",
-                o.handle, before.0[0], p.left, before.0[1], p.right, before.1, p.height
+                "已写入对象模型：左宽 {:.1}→{:.1}，右宽 {:.1}→{:.1}，墙高 {:.0}→{:.0}（左右宽平移画布与 DWG 的墙面线；墙高与轴转角写原生 blob；原生墙厚样式引用未改）",
+                before.0[0], p.left, before.0[1], p.right, before.1, p.height
             ))
         }
         ActiveDialog::Opening(p) => {
@@ -1089,6 +1167,30 @@ pub fn apply_dialog(dialog: &ActiveDialog, o: &mut TchObject) -> Result<String, 
                     o.outline = Some(out);
                 }
             }
+            let d_ang_deg = p.angle - o.edit.applied_angle_deg;
+            if d_ang_deg.abs() > 1e-9 {
+                if let Some(out0) = o.outline.clone() {
+                    let (cx, cy) = out0.center();
+                    let rad = d_ang_deg.to_radians();
+                    let (cs, sn) = (rad.cos(), rad.sin());
+                    let rot_pt = |x: f64, y: f64| (cx + (x - cx) * cs - (y - cy) * sn, cy + (x - cx) * sn + (y - cy) * cs);
+                    for (name, pt) in crate::tianz::column_point_entries(&o.fields) {
+                        let (nx, ny) = rot_pt(pt[0], pt[1]);
+                        o.fields.insert(name, serde_json::json!([nx, ny]));
+                    }
+                    o.outline = Some(match out0 {
+                        crate::tianz::ColumnOutline::Circle { cx: ccx, cy: ccy, r } => {
+                            let (nx, ny) = rot_pt(ccx, ccy);
+                            crate::tianz::ColumnOutline::Circle { cx: nx, cy: ny, r }
+                        }
+                        crate::tianz::ColumnOutline::Poly(pts) => crate::tianz::ColumnOutline::Poly(
+                            pts.into_iter().map(|(x, y)| rot_pt(x, y)).collect(),
+                        ),
+                    });
+                    o.edit.applied_angle_deg = p.angle;
+                }
+            }
+            o.edit.base_faces_moved = false;
             o.modified = true;
             let pt_note = if scaled_pts {
                 "截面顶点坐标已同步改写（原生 o*_pt* 字段/轮廓几何）"
@@ -1096,7 +1198,7 @@ pub fn apply_dialog(dialog: &ActiveDialog, o: &mut TchObject) -> Result<String, 
                 "截面顶点未平铺解码，仅柱高落字段"
             };
             Ok(format!(
-                "已写入对象模型：{} 柱高 {:.0}→{:.0}，横向 {:.0}→{:.0}，纵向 {:.0}→{:.0}；{}（材料/转角未映射写回）",
+                "已写入对象模型：{} 柱高 {:.0}→{:.0}，横向 {:.0}→{:.0}，纵向 {:.0}→{:.0}，累计转角 {:.1}°；{}（材料未映射）",
                 o.handle,
                 before_h.unwrap_or(0.0),
                 p.height,
@@ -1104,11 +1206,43 @@ pub fn apply_dialog(dialog: &ActiveDialog, o: &mut TchObject) -> Result<String, 
                 p.width,
                 before_d,
                 if current_shape == 1 { p.width } else { p.depth },
+                o.edit.applied_angle_deg,
                 pt_note
             ))
         }
-        ActiveDialog::Stair(_) => {
-            Err("双跑楼梯尚未绑定 TCH_* 对象（TDbRectStair 字段未映射到本参数框），参数不落对象".into())
+        ActiveDialog::Stair(p) => {
+            if o.class != "TCH_RECTSTAIR" {
+                return Err(format!(
+                    "双跑楼梯绑定不匹配：当前选中是 {}，不是 TCH_RECTSTAIR 楼梯对象；可点参数框「放置新楼梯」在画布生成双跑楼梯平面几何",
+                    o.class
+                ));
+            }
+            if p.riser <= 0.0 || p.tread <= 0.0 || p.first <= 0 || p.second < 0 || p.flight <= 0.0 {
+                return Err("踏步高/宽/梯段宽必须大于 0，一跑/二跑步数非法".into());
+            }
+
+            let (br, bt, b1, b2) = (
+                field_f64(o, "d138"), field_f64(o, "d140"),
+                field_f64(o, "u178"), field_f64(o, "u179"),
+            );
+            for (k, v) in [
+                ("d138", Value::from(p.riser)),
+                ("d140", Value::from(p.tread)),
+                ("u178", Value::from(p.first as i64)),
+                ("u179", Value::from(p.second as i64)),
+                ("d148", Value::from(p.flight)),
+                ("d150", Value::from(p.flight)),
+            ] {
+                if o.fields.contains_key(k) {
+                    o.fields.insert(k.to_string(), v);
+                }
+            }
+            o.modified = true;
+            Ok(format!(
+                "已写入原生楼梯模型：{} 踏步高 {:.0}→{:.0}，踏步宽 {:.0}→{:.0}，一跑 {:.0}→{}，二跑 {:.0}→{}，梯段宽 {:.0}（d138/d140/u178/u179/d148/d150；层高/平台等用于几何预览）",
+                o.handle, br.unwrap_or(0.0), p.riser, bt.unwrap_or(0.0), p.tread,
+                b1.unwrap_or(0.0), p.first, b2.unwrap_or(0.0), p.second, p.flight
+            ))
         }
     }
 }
@@ -1503,7 +1637,14 @@ fn column_dialog(
     );
 }
 
-fn stair_dialog(ui: &mut egui::Ui, p: &mut StairParams, apply: &mut bool) {
+fn stair_dialog(
+    ui: &mut egui::Ui,
+    p: &mut StairParams,
+    objects: &[TchObject],
+    selected: Option<usize>,
+    apply: &mut bool,
+    place: &mut bool,
+) {
     egui::Grid::new("stair_grid")
         .num_columns(4)
         .spacing([8.0, 6.0])
@@ -1532,7 +1673,7 @@ fn stair_dialog(ui: &mut egui::Ui, p: &mut StairParams, apply: &mut bool) {
             ui.add(egui::DragValue::new(&mut p.gap).speed(10.0).range(0.0..=100_000.0));
             ui.label("休息平台");
             egui::ComboBox::from_id_salt("stair_platform")
-                .selected_text(STAIR_PLATFORMS[p.platform])
+                .selected_text(STAIR_PLATFORMS[p.platform.min(STAIR_PLATFORMS.len() - 1)])
                 .show_ui(ui, |ui| {
                     for (i, m) in STAIR_PLATFORMS.iter().enumerate() {
                         ui.selectable_value(&mut p.platform, i, *m);
@@ -1540,26 +1681,32 @@ fn stair_dialog(ui: &mut egui::Ui, p: &mut StairParams, apply: &mut bool) {
                 });
             ui.end_row();
         });
+    if let Some(note) = &p.prefill {
+        ui.label(egui::RichText::new(note).small().color(TEXT_WEAK));
+    }
     ui.horizontal(|ui| {
         ui.label("上楼位置");
         for (i, pos) in STAIR_POSITIONS.iter().enumerate() {
             ui.radio_value(&mut p.up, i, *pos);
         }
     });
+    let is_stair = selected
+        .and_then(|i| objects.get(i))
+        .is_some_and(|o| o.class == "TCH_RECTSTAIR");
     ui.horizontal(|ui| {
-        let enabled = false;
-        if primary_button(ui, "确定（未绑定对象）", enabled) {
+        if ui.add_enabled(is_stair, egui::Button::new("从选中楼梯取值")).clicked() {
+            p.set_from(selected.and_then(|i| objects.get(i)));
+        }
+        if primary_button(ui, "应用到选中楼梯", is_stair) {
             *apply = true;
         }
-        ui.label(
-            egui::RichText::new("TDbRectStair 字段尚未映射到本参数框")
-                .small()
-                .color(TEXT_WEAK),
-        );
+        if ui.button("放置新楼梯").clicked() {
+            *place = true;
+        }
     });
     footer(
         ui,
-        "双跑楼梯 TRStair（05-stair-dialog.png）：楼梯高度 3000/踏步总数 20/一跑 10/二跑 10/踏步高 150/踏步宽 270/梯间宽 2560/梯段宽 1230/井宽 100",
+        "双跑楼梯：选中 TCH_RECTSTAIR 对象时可原生改写踏步高/宽/跑数/梯段宽（confirmed schema）；「放置新楼梯」在画布生成双跑平面几何（标准线段，非原生参数化楼梯实例）",
         None,
     );
 }
@@ -1588,6 +1735,7 @@ mod tests {
             canvas_handles: Vec::new(),
             native_handles: Vec::new(),
             outline: None,
+            edit: Default::default(),
         }
     }
 
@@ -1646,7 +1794,8 @@ mod tests {
             .flat_map(|c| c.commands.iter())
             .filter(|c| wired(&c.command).is_some())
             .count();
-        assert_eq!(count, 15, "15 条命令接入：7 参数框 + 对象查询/编辑 + 6 图层控制");
+        assert_eq!(wired("TSaveAs"), Some(WiredCommand::ExportDxfNow));
+        assert_eq!(count, 16, "16 条原生命令接入");
     }
 
     #[test]

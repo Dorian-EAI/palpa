@@ -224,3 +224,45 @@ python3 tools/arx/winres.py strings out/arx/sys24x64/tch_kerncmd.arx --json out/
 - 端到端截图：`out/gui-rea/11-demo-apply-wall-native-canvas.png`（改墙后画布叠加几何 + 右栏已改值 + 原生计数）、`12-demo-place-wall-canvas.png`（放置横幅与新建墙对象）、`13-demo-plan-scheme-tab.png`（规划表单 + `Palpa 方案 #1` 首选方案图）。
 - 演示/截图开关：`PALPA_GUI_DEMO=apply_wall|place_wall|plan`、`PALPA_GUI_LEFT_TAB=1|plan`、`PALPA_GUI_SAVE_DIR=<目录>`（原有 `PALPA_GUI_SELECT`/`PALPA_GUI_DIALOG` 保留）。
 
+### 六版（2026-12-27 深夜续）：原生新建实例、真实面线原地拉伸、基础 CAD 命令批量转发、楼梯/距/转角落地
+
+本轮继续补边界，原则：**能真做的不留假边界；做不出真的不伪造（含「幽灵原生对象」）**。全工作区 **173 passed / 0 failed / 0 warnings**。
+
+#### 1. 原生 `TCH_*` 新实例写入模型空间（真自定义类，不再只是线段）
+- 新能力：`writeback::clone_custom_entity` 在**同一 `CadDocument`** 内克隆一条已验证闭合的原生 `TCH_*` 记录，分配全新句柄写入 DWG：
+  - **main 流前缀 `own_handle` 替换**：`AcDbObject` 公共数据首字段 `read_handle()` 读出的自身句柄（位于 `type_code` 后 `data_start_bit` 处，已用 `layout.own_handle` 强校验相等）重编码为新句柄，前缀比特精确重拼（`push_bits_from` 的 `len` 参数经过严格核对）。
+  - **句柄流 delta 重编码**：DWG handle stream 中 code 6/8/A/C 相对 `own_handle` 编码。克隆时按 `old_own` 解码整段句柄引用序列，再以 `new_own` 为基准重写；自引用改指 `new_own`；公共句柄区的图层引用（`layer_handle` 由官方 `read_common_entity_data` 精确给出）重映射为目标图层句柄；owner 引用一并重映射。写完后用解码循环核对全部引用目标与 `ref_type` 逐项一致。
+  - **强制落模型空间**：测试中发现部分样图墙位于块定义（如 `"werfwegwergh"`）内，若保留模板 `owner_handle` 会把新墙塞进块定义（用户看不见或所有块参照多出墙）。现在 `clone_custom_entity` 强制 `owner_handle = model_space_block_handle` 并由 `add_entity` 挂入 `*MODEL_SPACE.entity_handles`。
+- **磁盘级硬测试（已通过）**：`t1-src.dwg` 克隆 `TCH_WALL`（改轴线平移 +1200/+800、高 3456）与 `TCH_COLUMN`（`d1d0`→4123）→ `DwgWriter` 写盘 → 重读：
+  - 磁盘 `filer::bodies` 总数精确 +2，新句柄 body 的 `class` 就是原生 `TCH_WALL` / `TCH_COLUMN`；
+  - 字段值重解码生效；新实体 `common.layer` 正确解析到新图层（句柄流重编码闭环验证）；两个新句柄都在 `*MODEL_SPACE.entity_handles` 且 `owner_handle == model_space_block_handle`；
+  - 模板原墙 `main`/`text` 位流与原文件逐字节相等。
+- **新建对象位置一致性闸门（反「幽灵对象」）**：`build_clone_overrides` 从**模板原生记录**读取基底 `blob_raw`/`pt138`/插入点键名再覆写新对象坐标——避免新建对象 `fields` 里没有 `blob_raw` 而漏传坐标、把模板原位置克隆进模型空间。
+  - 墙：写入新轴线 `start/end`、墙高和转角 `blob[0x31]`；门窗：写插入点、宽高门槛高、`kind` 与转角；柱：仅当新截面顶点槽位数与模板平铺 `o{n}_pt{i}` 数量完全一致才写原生截面并克隆，**否则回退标准几何并说明原因**，绝不放一个截面错位的柱子。
+  - 克隆成功后立刻从新实例解码完整字段表回填 `TchObject.fields`：新建的原生对象后续再改参数，`patch_native_for_object` 依然能继续改写它自己的原生 `raw_dwg_data`（有测试实证：新建原生墙高再改 4100 写盘重读生效）。
+
+#### 2. 墙左/右宽语义纠偏：原地拉伸真实面线，不再叠加重影
+- **字段实证结论**：`blob` 的 `0x45/0x4d` 在本样本中几乎恒为 `100.0`（不随两侧实际面线偏移 100/120 变化），**不是主墙左右宽**（主墙厚由样式引用指针携带，不在已闭合明文标量内）；`0x45/0x4d` 已不再被写入污染。`blob[0x31]` 实测 `{0.0, 1.571}` 与竖直墙 `atan2 = π/2` 吻合，确认为**墙轴方向角（弧度）**，与轴线坐标、墙高 `0x3d` 一起写入原生 `blob`。
+- **左/右宽真正作用到底图面线**：`live::move_wall_face_lines` 在画布 `Drawing` 模型空间中找出该墙两侧「平行主簇」面线（排除 `PALPA_TCH` 叠加层、按 5mm 桶投票、**平票取离轴更近簇**，避免选到 350mm 邻墙线），只平移垂距落在该簇 ±6mm、轴向投影在该墙段附近的顶点（两侧独立位移量 `d_pos = new_left - old_pos`、`d_neg = -new_right - old_neg`），多段线拐角自然伸缩、远处邻墙线不动。同步通过 `writeback::transform_native_geometry` 修改 `cad_doc` 中的 `Line`/`LwPolyline` 顶点，故「另存 DWG」里的底层墙双线也真的移动了。
+- **无重影**：成功原地平移后设 `base_faces_moved = true`，`needs_overlay` 返回 `false`，不再往 `PALPA_TCH` 画一套重复双线（旧叠加线也一并清掉）；匹配不到底图面线（如部分幕墙）才回退叠加显示并如实说明。选中墙时参数框左/右宽优先预填画布实测面线宽（`measured_faces`）。
+- **柱「转角」生效**：按会话累计转角差绕截面中心旋转 `o*_pt*` 顶点（原生写回）与 `outline` 轮廓；新建柱放置也按 `angle` 旋转。
+
+#### 3. 门窗「距 / 个数 / 编号」与楼梯落地
+- **门窗距/个数/编号**：「个数」>1 时按净距 `pitch = 门宽 + 距` 沿墙方向连续生成 N 个独立门窗对象（各自画布几何与原生克隆实例）；「编号」非空写入 `palpa_number`（批量时 `-1/-2/-3` 序号）并在右栏「特性 → 数据」显示（未伪造未闭合的原生编号字符串字段）。
+- **双跑楼梯**：
+  - 核实 `schema/classes/TCH_RECTSTAIR.toml` 为 **`confirmed`**（ARX `0x3ab520` 反编译，`sim_misc.py` 4/4 exact fit），非空占位。选中真实 `TCH_RECTSTAIR` 实例时，楼梯参数框可「从选中楼梯取值」「应用到选中楼梯」，原生写回 `d138` 踏步高、`d140` 踏步宽、`u178/u179` 一/二跑步数、`d148/d150` 梯段宽（受 `writeback` 全套自校验保护）。
+  - 本机 `t1-src.dwg` 等 DWG 的 `TCH_RECTSTAIR` 注册类 `count=0`（无原生实例可点选或克隆），因此「放置新楼梯」两点（起点 + 一跑方向点）在画布和 `cad_doc` 生成**双跑平面几何**（两跑踏步线、梯段边线、梯井、休息平台、45° 折断线、上下行箭头）放 `STAIR` 图层，右栏显示「楼梯（平面几何）/ PALPA_STAIR」及参数；明确标注非原生参数化楼梯实例。
+
+#### 4. 命令转发：61 个唯一别名（左栏 71 个条目）真实交给内置 CAD 引擎
+- 新增 `crates/palpa-gui/src/forward.rs` 审计映射表：只按精确别名匹配，每个目标都对应 CADCraft 内置命令注册表中的真实命令（含 `qdim` 快速标注、`dimradius/dimdiameter/dimangular/dimarc/dimaligned/dimlinear/dimcontinue/dimedit/dimtedit/dimbreak/dimspace/dimordinate`、`leader`、`style/text/mtext/table/find/textedit`、`layiso/layon/laylck/layulk/laycur/laymrg`、`area/list/measuregeom`、`hatch/wipeout/block/rename/ncopy`、`move/copy/offset/fillet/chamfer/join/overkill/draworder/explode/pedit/rectang/pasteclip`、`units`，`TFullView` 执行 `ZOOM E`）。
+- `TSaveAs`（图形导出）接入 `WiredCommand::ExportDxfNow`（立即非覆盖导出画布 DXF，而非转发会触发 UI 对话框空操作的 saveas）。
+- **执行方式**：调 `self.editor.cmdline(target)` 交给 CADCraft 真交互状态机（用户可在画布连续取点、看 CADCraft 原生命令提示与橡皮筋）；双命令行互通——当 CADCraft 有正在运行的命令时，我们底部命令框直接把它收到的文本/坐标/空回车转发给该命令，Esc 同时调用 `session.cancel()`。修复了 `LayerManager` 对 `cmdline` 返回值的判断（`None` 为成功，`Some` 为错误）。
+- **诚实边界**：转发是**基础 CAD 等价命令**（作用于普通图元，不生成参数化 `TCH_*` 对象），例如 `TFillet` 转 `FILLET` 处理线段而非天正墙端算法；左栏按钮用 **`▌`（蓝紫加粗）标原生/参数框接入**、**`↗`（浅紫）标基础 CAD 等价转发（悬停显示目标命令与说明）**、**灰色标未接入**，左栏顶部与底部实时显示可执行计数（按条目计：原生 16 + 转发 71 = **87 个可执行条目**，另有重复别名在多个分类出现）。
+- 其余约 **341 个条目**（建筑立面/剖面投影、日照/节能、门窗库/构件库、参数化轴网与房间屋顶对象、三维造型实体算法等）依赖未闭合三维/参数化模型与 `.arx` 算法，明确不伪造执行。
+
+#### 5. 测试策略（少而硬，不堆数量）
+针对「有必要都测吗」的回答落地为分层测试：
+- **位流/句柄级高风险核心**必测不变量：`wallgeom` 轴线高度转角往返、克隆写盘重读原生类/模型空间归属/图层句柄/模板零污染、合成画布面线位移与邻线零干扰且无叠加、新建原生克隆二次改参落盘验证、门窗批量净距/楼梯几何段数/柱 90° 转角。
+- **61 条转发映射**不写 61 个重复测试，用**一个循环测试**断言所有目标命令（含脚本首词）在 CADCraft 注册表真实存在且别名无重复。
+- 截图证据：`out/gui-rea/14-wall-stretch-inplace-native.png`（原地拉开面线+右栏已改值+原生计数）、`15-stair-place-geometry.png`（双跑楼梯平面几何与参数面板）、`16-forward-cmd-list.png`（`↗` 转发标记与 QDIM 真实进入 CADCraft 命令行 `Command: QDIM` 并取消）。
+

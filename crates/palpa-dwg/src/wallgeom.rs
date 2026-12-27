@@ -90,6 +90,25 @@ pub fn set_wall_faces_height(
     })
 }
 
+/// Set wall axis start/end (`blob` 25/33 and 1/9 x/y), height (`0x3d`) and
+/// direction angle (`0x31`, radians — confirmed by `{0.0, π/2}` vs vertical walls).
+pub fn set_wall_axis_height(
+    blob: &[u8],
+    start: (f64, f64),
+    end: (f64, f64),
+    height: f64,
+) -> Result<Vec<u8>, String> {
+    let angle = (end.1 - start.1).atan2(end.0 - start.0);
+    patch_blob(blob, |d| {
+        d[1..9].copy_from_slice(&end.0.to_le_bytes());
+        d[9..17].copy_from_slice(&end.1.to_le_bytes());
+        d[25..33].copy_from_slice(&start.0.to_le_bytes());
+        d[33..41].copy_from_slice(&start.1.to_le_bytes());
+        d[0x31..0x39].copy_from_slice(&angle.to_le_bytes());
+        d[0x3d..0x45].copy_from_slice(&height.to_le_bytes());
+    })
+}
+
 /// Deobfuscate the raw blob; `None` when the header byte is not a known
 /// `0x?A` marker (the ARX checks `blob[0] & 0x0f == 0xa`).
 pub fn deobfuscate(blob: &[u8]) -> Option<Vec<u8>> {
@@ -137,6 +156,28 @@ mod tests {
 
     /// Sample-01 wall 0x10211E: start/end 600 mm apart, height 3000.
     const BLOB: &str = "4aea039ccd635932b01245d0a01f10e5b8a4a4a4a4a4a4a4a434239ccd635932b01245d0a015f1e5b8a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a6a4a4a4a4a4a4a4a3dea0a4a4a4a4a4a431a0a4a4a4a4a4a431a0";
+
+
+    #[test]
+    fn set_wall_axis_height_roundtrip_preserves_faces_and_coords() {
+        let raw = hex(BLOB);
+        let g = from_blob(&raw).unwrap();
+        let ns = (g.start[0] + 500.0, g.start[1] - 300.0);
+        let ne = (g.end[0] + 500.0, g.end[1] - 300.0);
+        let nb = set_wall_axis_height(&raw, ns, ne, 3450.0).unwrap();
+        assert_eq!(nb.len(), 85);
+        let g2 = from_blob(&nb).unwrap();
+        assert_eq!(g2.faces, [100.0, 100.0], "face scalars untouched");
+        assert_eq!(g2.start[2], 0.0, "z untouched");
+        assert!((g2.start[0] - ns.0).abs() < 1e-6 && (g2.start[1] - ns.1).abs() < 1e-6);
+        assert!((g2.end[0] - ne.0).abs() < 1e-6 && (g2.end[1] - ne.1).abs() < 1e-6);
+        assert!((g2.height - 3450.0).abs() < 1e-9);
+        let ang = (ne.1 - ns.1).atan2(ne.0 - ns.0);
+        let dec = deobfuscate(&nb).unwrap();
+        let got_ang = f64::from_le_bytes(dec[0x31..0x39].try_into().unwrap());
+        assert!((got_ang - ang).abs() < 1e-12, "angle rad written at 0x31");
+        assert_eq!(obfuscate(&dec).unwrap(), nb, "re-obfuscate exact");
+    }
 
     #[test]
     fn header_and_length() {

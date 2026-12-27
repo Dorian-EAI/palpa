@@ -137,6 +137,21 @@ pub fn column_outline_of(fields: &BTreeMap<String, Value>) -> Option<ColumnOutli
     }
 }
 
+/// Bookkeeping for live canvas/native edits on one object.
+#[derive(Clone, Debug, Default)]
+pub struct EditState {
+    /// Measured left/right wall face offsets from the drawing's base lines (mm).
+    pub measured_faces: Option<[f64; 2]>,
+    /// Native `TCH_*` handle hex for newly cloned native instances; overrides
+    /// `handle` as the target of native bitstream write-back.
+    pub native_tch_handle: Option<String>,
+    /// Accumulated rotation (degrees) applied to a column outline this session.
+    pub applied_angle_deg: f64,
+    /// True when base drawing entities (wall face lines / column outline) were
+    /// moved in place, so `sync_object_*` must NOT draw duplicate overlay lines.
+    pub base_faces_moved: bool,
+}
+
 pub struct TchObject {
     pub handle: String,
     pub class: String,
@@ -160,6 +175,7 @@ pub struct TchObject {
     pub native_handles: Vec<u64>,
     /// Column outline used for 特性 display and canvas drawing.
     pub outline: Option<ColumnOutline>,
+    pub edit: EditState,
 }
 
 impl TchObject {
@@ -243,7 +259,7 @@ pub fn default_sample_dwg() -> Option<PathBuf> {
     None
 }
 
-fn fields_map(decoded: &palpa_codec::Decoded) -> BTreeMap<String, Value> {
+pub(crate) fn fields_map(decoded: &palpa_codec::Decoded) -> BTreeMap<String, Value> {
     let mut fields = BTreeMap::new();
     for f in &decoded.fields {
         fields.insert(f.name.clone(), f.value.to_json());
@@ -335,6 +351,7 @@ pub fn load(path: &Path) -> Result<Vec<TchObject>, String> {
             canvas_handles: Vec::new(),
             native_handles: Vec::new(),
             outline,
+            edit: EditState::default(),
         });
     }
     out.sort_by(|a, b| a.class.cmp(&b.class).then(a.handle.cmp(&b.handle)));

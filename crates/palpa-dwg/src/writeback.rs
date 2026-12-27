@@ -329,15 +329,140 @@ fn value_semantic_eq(a: &Value, b: &Value) -> bool {
 /// R2010+ DWG), supporting both main-stream fields and v9 `sv` text-stream
 /// numeric fields. Nothing is written to disk; call [`save_dwg`] afterwards to
 /// write a **new** file. Refuses unverified schemas or failed self-checks.
+struct PreparedBody {
+    main_bytes: Vec<u8>,
+    main_bits: usize,
+    text: Option<(Vec<u8>, usize)>,
+    old_used_bits: usize,
+    uses_text: bool,
+    expect_text_bits: usize,
+    changed: Vec<String>,
+    schema_variant: Option<String>,
+    target_values: Vec<(String, Value)>,
+}
+
+fn prepare_class_body(
+    vb: &VerifiedBody,
+    orig_main: &[u8],
+    orig_text: &[u8],
+    at: &BodyLayout,
+    opts: &DecodeOptions,
+    overrides: &BTreeMap<String, Value>,
+    allow_no_change: bool,
+) -> Result<PreparedBody, String> {
+    let class = vb.schema.class.as_str();
+    if overrides.is_empty() && !allow_no_change {
+        return Err("覆盖字段为空，无需改写".into());
+    }
+    let mut fields = vb.decoded.fields.clone();
+    let mut changed = Vec::new();
+    for (key, val) in overrides {
+        let slot = fields
+            .iter_mut()
+            .find(|f| &f.name == key)
+            .ok_or_else(|| format!("schema {class} 中不存在字段 `{key}`，拒绝臆造写入"))?;
+        if !value_semantic_eq(&slot.value, val) {
+            changed.push(format!("{key}: {} → {}", short_val(&slot.value), short_val(val)));
+            slot.value = val.clone();
+        }
+    }
+    let target_values: Vec<(String, Value)> = fields.iter().map(|f| (f.name.clone(), f.value.clone())).collect();
+    if changed.is_empty() {
+        return Ok(PreparedBody {
+            main_bytes: orig_main.to_vec(),
+            main_bits: vb.used_main_bits,
+            text: None,
+            old_used_bits: vb.used_main_bits,
+            uses_text: vb.uses_text,
+            expect_text_bits: at.text_bits,
+            changed,
+            schema_variant: vb.schema.variant.clone(),
+            target_values,
+        });
+    }
+    let encoded = encode_fields(vb.schema, &fields, &opts).map_err(|e| format!("主数据流重编码失败：{e}"))?;
+    let text_enc: Option<(Vec<u8>, usize)> = if vb.uses_text {
+        let (tb, tbits) = encode_text_stream(vb.schema, &fields, orig_text, overrides, opts)
+            .map_err(|e| format!("文本流重编码失败：{e}"))?;
+        Some((tb, tbits))
+    } else {
+        None
+    };
+    let expect_text_bits = text_enc.as_ref().map(|(_, n)| *n).unwrap_or(at.text_bits);
+    Ok(PreparedBody {
+        main_bytes: encoded.bytes,
+        main_bits: encoded.bits,
+        text: text_enc,
+        old_used_bits: vb.used_main_bits,
+        uses_text: vb.uses_text,
+        expect_text_bits,
+        changed,
+        schema_variant: vb.schema.variant.clone(),
+        target_values,
+    })
+}
+
+fn verify_spliced_body(
+    schema: &SchemaFile,
+    raw_out: &[u8],
+    handle_bits: i64,
+    version: acadrust::DxfVersion,
+    expected_own: u64,
+    prep: &PreparedBody,
+) -> Result<BodyLayout, String> {
+    let opts = DecodeOptions::new(crate::version_code(version));
+    let at2 = layout(raw_out, handle_bits, version, true)
+        .ok_or_else(|| "回填后的记录公共头无法被 acadrust 解析，已放弃提交".to_string())?;
+    if at2.own_handle != expected_own {
+        return Err(format!(
+            "回填后自身句柄 0x{:X} != 预期 0x{:X}，已放弃提交",
+            at2.own_handle, expected_own
+        ));
+    }
+    if at2.text_bits != prep.expect_text_bits {
+        return Err(format!(
+            "回填后文本流比特长度 {} != 预期 {}，已放弃提交",
+            at2.text_bits, prep.expect_text_bits
+        ));
+    }
+    let main2 = main_stream(raw_out, at2);
+    let text2 = text_stream(raw_out, at2);
+    let decoded2 = decode_with_text(
+        schema,
+        &main2,
+        if prep.uses_text { Some(&text2) } else { None },
+        &opts,
+    )
+    .map_err(|e| format!("回填后解码失败：{e}"))?;
+    if decoded2.fields.len() != prep.target_values.len() {
+        return Err(format!("回填后字段数 {} != {}", decoded2.fields.len(), prep.target_values.len()));
+    }
+    for (f, (name, val)) in decoded2.fields.iter().zip(&prep.target_values) {
+        if &f.name != name || !value_semantic_eq(&f.value, val) {
+            return Err(format!("回填后字段 `{name}` 解码值与目标不一致，已放弃提交"));
+        }
+    }
+    let re2 = encode_fields(schema, &decoded2.fields, &opts)
+        .map_err(|e| format!("回填后重编码失败：{e}"))?;
+    if re2.bits != prep.main_bits || !bits_equal(&re2.bytes, 0, &prep.main_bytes, 0, prep.main_bits) {
+        return Err("回填后主数据流重编码与目标比特流不一致，已放弃提交".into());
+    }
+    if prep.uses_text {
+        let (rt, rt_bits) = encode_text_stream(schema, &decoded2.fields, &text2, &BTreeMap::new(), &opts)
+            .map_err(|e| format!("回填后文本流自编码失败：{e}"))?;
+        if rt_bits != prep.expect_text_bits || !bits_equal(&rt, 0, &text2, 0, rt_bits) {
+            return Err("回填后文本流自编码不闭合，已放弃提交".into());
+        }
+    }
+    Ok(at2)
+}
+
 pub fn patch_custom_entity(
     doc: &mut CadDocument,
     handle_hex: &str,
     schema_dir: &Path,
     overrides: &BTreeMap<String, Value>,
 ) -> Result<PatchReport, String> {
-    if overrides.is_empty() {
-        return Err("覆盖字段为空，无需改写".into());
-    }
     let want = parse_handle(handle_hex)?;
     let doc_version = doc.version;
     let mut target: Option<&mut acadrust::entities::UnknownEntity> = None;
@@ -376,114 +501,467 @@ pub fn patch_custom_entity(
     let registry = Registry::load_dir(schema_dir).map_err(|e| format!("加载 schema 失败：{e}"))?;
     let opts = DecodeOptions::new(crate::version_code(version));
     let vb = verified_body_schema(&registry, &class, &main, &orig_text, &opts)?;
-
-    let mut fields = vb.decoded.fields.clone();
-    let mut changed = Vec::new();
-    for (key, val) in overrides {
-        let slot = fields
-            .iter_mut()
-            .find(|f| &f.name == key)
-            .ok_or_else(|| format!("schema {class} 中不存在字段 `{key}`，拒绝臆造写入"))?;
-        if !value_semantic_eq(&slot.value, val) {
-            changed.push(format!("{key}: {} → {}", short_val(&slot.value), short_val(val)));
-            slot.value = val.clone();
-        }
-    }
-    if changed.is_empty() {
-        // Idempotent no-op: leave the original record bytes untouched.
+    let prep = prepare_class_body(&vb, &main, &orig_text, &at, &opts, overrides, false)?;
+    let schema_file = vb.schema;
+    if prep.changed.is_empty() {
         return Ok(PatchReport {
             handle: handle_hex.to_string(),
             class,
-            schema_variant: vb.schema.variant.clone(),
+            schema_variant: prep.schema_variant,
             old_main_bits: at.main_bits,
             new_main_bits: at.main_bits,
             old_text_bits: at.text_bits,
             new_text_bits: at.text_bits,
             old_record_bytes: raw.len(),
             new_record_bytes: raw.len(),
-            changed,
+            changed: prep.changed,
         });
     }
-
-    let encoded = encode_fields(vb.schema, &fields, &opts).map_err(|e| format!("主数据流重编码失败：{e}"))?;
-    let text_enc: Option<(Vec<u8>, usize)> = if vb.uses_text {
-        let (tb, tbits) = encode_text_stream(vb.schema, &fields, &orig_text, overrides, &opts)
-            .map_err(|e| format!("文本流重编码失败：{e}"))?;
-        Some((tb, tbits))
-    } else {
-        None
-    };
     let rebuilt = rebuild_record_streams(
         &raw,
         &at,
         version,
-        &encoded.bytes,
-        encoded.bits,
-        vb.used_main_bits,
-        text_enc.as_ref().map(|(b, n)| (b.as_slice(), *n)),
+        &prep.main_bytes,
+        prep.main_bits,
+        prep.old_used_bits,
+        prep.text.as_ref().map(|(b, n)| (b.as_slice(), *n)),
     )?;
-    let new_bytes = rebuilt.raw.len();
-
-    // Self-verify the rebuilt record BEFORE touching `CadDocument`.
-    let at2 = layout(&rebuilt.raw, rebuilt.handle_bits, version, true)
-        .ok_or_else(|| "回填后的记录公共头无法被 acadrust 解析，已放弃提交".to_string())?;
-    if at2.own_handle != at.own_handle {
-        return Err("回填后自身句柄变化，已放弃提交".into());
-    }
-    let expect_text_bits = text_enc.as_ref().map(|(_, n)| *n).unwrap_or(at.text_bits);
-    if at2.text_bits != expect_text_bits {
-        return Err(format!(
-            "回填后文本流比特长度 {} != 预期 {expect_text_bits}，已放弃提交",
-            at2.text_bits
-        ));
-    }
-    let main2 = main_stream(&rebuilt.raw, at2);
-    let text2 = text_stream(&rebuilt.raw, at2);
-    let decoded2 = decode_with_text(
-        vb.schema,
-        &main2,
-        if vb.uses_text { Some(&text2) } else { None },
-        &opts,
-    )
-    .map_err(|e| format!("回填后解码失败：{e}"))?;
-    if decoded2.fields.len() != fields.len() {
-        return Err(format!("回填后字段数 {} != {}", decoded2.fields.len(), fields.len()));
-    }
-    for (a, b) in fields.iter().zip(&decoded2.fields) {
-        if a.name != b.name || !value_semantic_eq(&a.value, &b.value) {
-            return Err(format!(
-                "回填后字段 `{}` 解码值与目标不一致，已放弃提交",
-                a.name
-            ));
-        }
-    }
-    let re2 = encode_fields(vb.schema, &decoded2.fields, &opts)
-        .map_err(|e| format!("回填后重编码失败：{e}"))?;
-    if re2.bits != encoded.bits || !bits_equal(&re2.bytes, 0, &encoded.bytes, 0, encoded.bits) {
-        return Err("回填后主数据流重编码与目标比特流不一致，已放弃提交".into());
-    }
-    if vb.uses_text {
-        let (rt, rt_bits) = encode_text_stream(vb.schema, &decoded2.fields, &text2, &BTreeMap::new(), &opts)
-            .map_err(|e| format!("回填后文本流自编码失败：{e}"))?;
-        if rt_bits != expect_text_bits || !bits_equal(&rt, 0, &text2, 0, rt_bits) {
-            return Err("回填后文本流自编码不闭合，已放弃提交".into());
-        }
-    }
-
+    let at2 = verify_spliced_body(schema_file, &rebuilt.raw, rebuilt.handle_bits, version, at.own_handle, &prep)?;
+    let new_rec_len = rebuilt.raw.len();
     u.raw_dwg_data = Some(rebuilt.raw);
     u.dwg_handle_bits = rebuilt.handle_bits;
     Ok(PatchReport {
         handle: handle_hex.to_string(),
         class,
-        schema_variant: vb.schema.variant.clone(),
+        schema_variant: prep.schema_variant,
         old_main_bits: at.main_bits,
         new_main_bits: at2.main_bits,
         old_text_bits: at.text_bits,
         new_text_bits: at2.text_bits,
         old_record_bytes: raw.len(),
-        new_record_bytes: new_bytes,
-        changed,
+        new_record_bytes: new_rec_len,
+        changed: prep.changed,
     })
+}
+
+/// Re-encode a record's handle stream relative to a new `own_handle` (so all
+/// offset-coded handles 6/8/A/C resolve to the exact same absolute targets).
+/// References to `old_layer_handle` inside the common-entity handle area are
+/// rewritten to `new_layer_handle` when given. Self-references to `old_own_handle`
+/// are retargeted to `new_own_handle`.
+/// Returns `(bytes, significant_bits, expected_refs)`.
+fn reencode_handle_stream(
+    raw: &[u8],
+    at: &BodyLayout,
+    handle_bits: i64,
+    version: acadrust::DxfVersion,
+    new_own_handle: u64,
+    new_layer_handle: Option<u64>,
+    old_layer_handle: u64,
+    owner_remap: Option<(u64, u64)>,
+) -> Result<(Vec<u8>, usize, Vec<(u64, acadrust::io::dwg::DwgReferenceType)>), String> {
+    use acadrust::io::dwg::dwg_stream_readers::bit_reader::DwgBitReader;
+    use acadrust::io::dwg::dwg_stream_writers::bit_writer::DwgBitWriter;
+    use acadrust::io::dwg::DwgVersion;
+    let dwg_ver = DwgVersion::from_dxf_version(version).map_err(|e| format!("未知 DWG 版本 {version:?}: {e}"))?;
+    let shared: std::sync::Arc<[u8]> = std::sync::Arc::from(raw.to_vec());
+    let mut hr = DwgBitReader::from_shared(shared, dwg_ver, version);
+    hr.set_position_in_bits(at.handle_start_bit as i64);
+    let mut hw = DwgBitWriter::new(dwg_ver, version);
+    let old_own = at.own_handle;
+    let total_h = (handle_bits.max(0) as usize).min(raw.len() * 8 - at.handle_start_bit);
+    let mut remaining = total_h;
+    let mut expected_refs = Vec::new();
+    while remaining >= 8 {
+        let before_pos = hr.position_in_bits();
+        let mut ref_type = acadrust::io::dwg::DwgReferenceType::SoftPointer;
+        let target = hr.read_handle_reference(old_own, &mut ref_type);
+        let after_pos = hr.position_in_bits();
+        let consumed = (after_pos - before_pos).max(0) as usize;
+        if consumed == 0 || consumed > remaining {
+            break;
+        }
+        let mut t = if target == old_own { new_own_handle } else { target };
+        let is_common_area = before_pos < at.handle_body_start_bit as i64;
+        if let Some(nl) = new_layer_handle {
+            if is_common_area && t == old_layer_handle && old_layer_handle != 0 {
+                t = nl;
+            }
+        }
+        if let Some((oo, no)) = owner_remap {
+            if is_common_area && t == oo && oo != 0 {
+                t = no;
+            }
+        }
+        hw.write_handle(ref_type, t);
+        expected_refs.push((t, ref_type));
+        remaining -= consumed;
+    }
+    let h_bits = hw.position_in_bits() as usize;
+    let h_bytes = hw.into_bytes();
+    Ok((h_bytes, h_bits, expected_refs))
+}
+
+/// Verify that reading the handle stream of `raw` at `handle_start_bit` with
+/// reference base `own_handle` yields exactly `expected_refs` in order.
+fn verify_handle_stream_refs(
+    raw: &[u8],
+    handle_start_bit: usize,
+    handle_bits: i64,
+    own_handle: u64,
+    version: acadrust::DxfVersion,
+    expected_refs: &[(u64, acadrust::io::dwg::DwgReferenceType)],
+) -> Result<(), String> {
+    use acadrust::io::dwg::dwg_stream_readers::bit_reader::DwgBitReader;
+    use acadrust::io::dwg::DwgVersion;
+    let dwg_ver = DwgVersion::from_dxf_version(version).map_err(|e| format!("版本无效: {e}"))?;
+    let shared: std::sync::Arc<[u8]> = std::sync::Arc::from(raw.to_vec());
+    let mut hr = DwgBitReader::from_shared(shared, dwg_ver, version);
+    hr.set_position_in_bits(handle_start_bit as i64);
+    let mut remaining = (handle_bits.max(0) as usize).min(raw.len() * 8 - handle_start_bit);
+    let mut got = Vec::new();
+    while remaining >= 8 {
+        let before = hr.position_in_bits();
+        let mut rt = acadrust::io::dwg::DwgReferenceType::SoftPointer;
+        let t = hr.read_handle_reference(own_handle, &mut rt);
+        let after = hr.position_in_bits();
+        let c = (after - before).max(0) as usize;
+        if c == 0 || c > remaining {
+            break;
+        }
+        got.push((t, rt));
+        remaining -= c;
+    }
+    if got.len() != expected_refs.len() {
+        return Err(format!("句柄流重编码后引用数 {} != 预期 {}", got.len(), expected_refs.len()));
+    }
+    for (i, ((gt, grt), (et, ert))) in got.iter().zip(expected_refs).enumerate() {
+        if gt != et || grt != ert {
+            return Err(format!("句柄流第 {i} 项重编码不匹配：({gt:#X}, {grt:?}) != ({et:#X}, {ert:?})"));
+        }
+    }
+    Ok(())
+}
+
+/// Result of cloning one native `TCH_*` custom entity to a new handle.
+#[derive(Debug, Clone)]
+pub struct CloneReport {
+    pub new_handle_hex: String,
+    pub new_handle: u64,
+    pub class: String,
+    pub template_handle: String,
+    pub layer: String,
+    pub native_patched: bool,
+    pub changed: Vec<String>,
+}
+
+/// Clone a native `TCH_*` entity record from the **same document** onto a new
+/// handle, remap its own handle and handle-stream deltas, optionally apply
+/// schema field overrides (with full pre-commit self-verification) and place it
+/// on `target_layer` (or template's layer) in the template's owner block record
+/// (model space for model-space templates). Never writes to disk by itself.
+pub fn clone_custom_entity(
+    doc: &mut CadDocument,
+    template_handle_hex: &str,
+    schema_dir: &Path,
+    overrides: &BTreeMap<String, Value>,
+    target_layer: Option<&str>,
+) -> Result<CloneReport, String> {
+    use acadrust::io::dwg::dwg_stream_readers::bit_reader::DwgBitReader;
+    use acadrust::io::dwg::dwg_stream_readers::object_reader::DwgObjectReader;
+    use acadrust::io::dwg::dwg_stream_writers::bit_writer::DwgBitWriter;
+    use acadrust::io::dwg::DwgVersion;
+
+    let tpl_val = parse_handle(template_handle_hex)?;
+    let template = doc
+        .entities()
+        .find(|e| e.common().handle.value() == tpl_val)
+        .cloned()
+        .ok_or_else(|| format!("找不到模板实体 {template_handle_hex}"))?;
+    let EntityType::Unknown(tu) = template else {
+        return Err(format!("模板 {template_handle_hex} 不是原生自定义对象（TCH_*）"));
+    };
+    let version = tu.dwg_source_version.unwrap_or(doc.version);
+    if version != doc.version {
+        return Err(format!(
+            "模板记录版本 {:?} 与文档版本 {:?} 不一致，拒绝跨版本克隆",
+            version, doc.version
+        ));
+    }
+    if !is_r2010_plus(version) {
+        return Err("原生克隆要求 R2010+（AC1024/1027/1032）文档".into());
+    }
+    let raw = tu
+        .raw_dwg_data
+        .clone()
+        .ok_or_else(|| "模板实体缺少 raw_dwg_data".to_string())?;
+    let handle_bits = tu.dwg_handle_bits;
+    let at = layout(&raw, handle_bits, version, true).ok_or_else(|| "模板公共头布局解析失败".to_string())?;
+    let class = tu.dxf_name.clone();
+    let old_own = at.own_handle;
+
+    // Locate type_code end and own_handle span in the main stream prefix.
+    let dwg_ver = DwgVersion::from_dxf_version(version).map_err(|e| format!("版本无效: {e}"))?;
+    let shared: std::sync::Arc<[u8]> = std::sync::Arc::from(raw.clone());
+    let mut tr = DwgBitReader::from_shared(shared.clone(), dwg_ver, version);
+    let _tc = tr.read_object_type();
+    let data_start_bit = tr.position_in_bits().max(0) as usize;
+    tr.set_position_in_bits(data_start_bit as i64);
+    let own_in_stream = tr.read_handle();
+    let own_h_end = tr.position_in_bits().max(0) as usize;
+    if own_in_stream != old_own || own_h_end > at.body_start_bit {
+        return Err(format!(
+            "main 流头部句柄 0x{own_in_stream:X} 与 layout 句柄 0x{old_own:X} 不一致，拒绝克隆"
+        ));
+    }
+
+    // Read layer_handle via official common entity reader.
+    let objects = DwgObjectReader::new(Vec::new(), version, Default::default()).map_err(|e| format!("{e}"))?;
+    let (tc2, mut mreader) = objects.read_raw_record(&raw, handle_bits).map_err(|e| format!("{e}"))?;
+    let ecd = objects.read_common_entity_data(&mut mreader, tc2);
+    let old_layer_handle = ecd.layer_handle;
+
+    // Prepare class-body patch first (if overrides given and non-trivial).
+    let main0 = main_stream(&raw, at);
+    let text0 = text_stream(&raw, at);
+    let registry = Registry::load_dir(schema_dir).map_err(|e| format!("加载 schema 失败：{e}"))?;
+    let opts = DecodeOptions::new(crate::version_code(version));
+    let vb0 = verified_body_schema(&registry, &class, &main0, &text0, &opts)?;
+    let prep = prepare_class_body(&vb0, &main0, &text0, &at, &opts, overrides, true)?;
+    let schema_file = vb0.schema;
+    let native_patched = !prep.changed.is_empty();
+
+    // Resolve target layer handle in document tables.
+    let layer_name = target_layer
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| tu.common.layer.clone());
+    if !layer_name.is_empty() {
+        ensure_layer(doc, &layer_name, None);
+    }
+    let new_layer_handle: Option<u64> = doc
+        .layers
+        .get(&layer_name)
+        .and_then(|l| if l.handle.is_null() { None } else { Some(l.handle.value()) })
+        .or(Some(old_layer_handle));
+
+    // Allocate new handle up-front so own_handle is embedded everywhere consistently.
+    let new_own = doc.allocate_handle().value();
+    if new_own == 0 || new_own == old_own {
+        return Err("分配新句柄失败或与模板冲突".into());
+    }
+
+    // Encode new own_handle into a fresh bit writer (absolute handle form).
+    let mut own_w = DwgBitWriter::new(dwg_ver, version);
+    own_w.write_handle(acadrust::io::dwg::DwgReferenceType::SoftPointer, new_own);
+    let own_new_bits = own_w.position_in_bits() as usize;
+    let own_new_bytes = own_w.into_bytes();
+
+    // Place the new native instance in model space (never inside a template's block definition).
+    let ms_owner = doc.header.model_space_block_handle;
+    let owner_remap = if ms_owner.is_null() {
+        None
+    } else {
+        Some((tu.common.owner_handle.value(), ms_owner.value()))
+    };
+    let (hs_bytes, hs_bits, expected_refs) = reencode_handle_stream(
+        &raw,
+        &at,
+        handle_bits,
+        version,
+        new_own,
+        new_layer_handle.filter(|_| !layer_name.is_empty()),
+        old_layer_handle,
+        owner_remap,
+    )?;
+
+    // Assemble full three-stream payload.
+    let mut b = BitBuilder::new();
+    b.push_bits_from(&raw, 0, data_start_bit)?; // type_code
+    b.push_bits_from(&own_new_bytes, 0, own_new_bits)?; // new own handle
+    b.push_bits_from(&raw, own_h_end, at.body_start_bit - own_h_end)?; // rest of common entity main prefix
+
+    // Class main bits: if prep.changed empty and main copied verbatim from class start, use prep.main_bytes[0..main_bits]
+    // plus original main tail pad (`at.main_bits - prep.old_used_bits`).
+    b.push_bits_from(&prep.main_bytes, 0, prep.main_bits)?;
+    b.push_bits_from(
+        &raw,
+        at.body_start_bit + prep.old_used_bits,
+        at.main_bits.saturating_sub(prep.old_used_bits),
+    )?;
+    let expected_main_bits_total = prep.main_bits + at.main_bits.saturating_sub(prep.old_used_bits);
+
+    let old_main_end = at.body_start_bit + at.main_bits;
+    let text_len = match &prep.text {
+        Some((tb, tb_bits)) => {
+            b.push_bits_from(tb, 0, *tb_bits)?;
+            *tb_bits
+        }
+        None => {
+            b.push_bits_from(&raw, old_main_end, at.text_bits)?;
+            at.text_bits
+        }
+    };
+    if text_len > 0 {
+        push_size_words(&mut b, text_len)?;
+        b.push_bit(true);
+    } else {
+        b.push_bit(false);
+    }
+    let new_handle_start = b.position();
+    b.push_bits_from(&hs_bytes, 0, hs_bits)?;
+    while b.position() % 8 != 0 {
+        b.push_bit(true);
+    }
+    let raw_out = b.out;
+    let new_handle_bits = (raw_out.len() * 8 - new_handle_start) as i64;
+
+    // Pre-commit verification: full layout + own handle + class field values + handle refs.
+    let at_new = verify_spliced_body(schema_file, &raw_out, new_handle_bits, version, new_own, &prep)?;
+    if at_new.main_bits != expected_main_bits_total {
+        return Err(format!(
+            "克隆后 main 流总长 {} != 预期 {expected_main_bits_total}，已放弃提交",
+            at_new.main_bits
+        ));
+    }
+    verify_handle_stream_refs(&raw_out, at_new.handle_start_bit, new_handle_bits, new_own, version, &expected_refs)?;
+
+    // Commit to document: update cloned UnknownEntity metadata and push to model space.
+    let mut nu = tu;
+    nu.common.handle = Handle::new(new_own);
+    nu.common.layer = layer_name.clone();
+    nu.common.layer_handle = new_layer_handle.map(Handle::new);
+    if !ms_owner.is_null() {
+        nu.common.owner_handle = ms_owner;
+    }
+    nu.dwg_source_version = Some(version);
+    nu.dwg_handle_bits = new_handle_bits;
+    nu.raw_dwg_data = Some(raw_out);
+    let added = doc
+        .add_entity(EntityType::Unknown(nu))
+        .map_err(|e| format!("add_entity 原生克隆失败：{e}"))?;
+    if added.value() != new_own {
+        return Err(format!("add_entity 返回句柄 {:#X} != 预分配 {new_own:#X}", added.value()));
+    }
+
+    Ok(CloneReport {
+        new_handle_hex: format!("0x{new_own:X}"),
+        new_handle: new_own,
+        class,
+        template_handle: template_handle_hex.to_string(),
+        layer: layer_name,
+        native_patched: native_patched || overrides.is_empty(),
+        changed: prep.changed,
+    })
+}
+
+/// Read one decoded schema field's native `palpa_codec::Value` from an existing
+/// native custom entity in `doc` (e.g. `blob_raw`, `pt138`, `o6_pt1`).
+pub fn read_entity_field_value(
+    doc: &CadDocument,
+    handle_hex: &str,
+    schema_dir: &Path,
+    field_key: &str,
+) -> Result<Value, String> {
+    let want = parse_handle(handle_hex)?;
+    let (raw, hbits, ver, class) = doc
+        .entities()
+        .find_map(|e| match e {
+            EntityType::Unknown(u) if u.common.handle.value() == want => {
+                u.raw_dwg_data.as_ref().map(|r| {
+                    (r.clone(), u.dwg_handle_bits, u.dwg_source_version.unwrap_or(doc.version), u.dxf_name.clone())
+                })
+            }
+            _ => None,
+        })
+        .ok_or_else(|| format!("找不到原生自定义对象 {handle_hex}"))?;
+    let at = layout(&raw, hbits, ver, true).ok_or_else(|| "布局解析失败".to_string())?;
+    let m = main_stream(&raw, at);
+    let t = text_stream(&raw, at);
+    let reg = Registry::load_dir(schema_dir).map_err(|e| format!("{e}"))?;
+    let opts = DecodeOptions::new(crate::version_code(ver));
+    let vb = verified_body_schema(&reg, &class, &m, &t, &opts)?;
+    vb.decoded
+        .field(field_key)
+        .cloned()
+        .ok_or_else(|| format!("对象 {handle_hex} 解码结果中没有字段 `{field_key}`"))
+}
+
+/// Find native `EntityType::Unknown` template handles of `class` in `doc`
+/// (sorted by handle, most recent/last first optional — returns ascending).
+pub fn find_native_templates(doc: &CadDocument, class: &str, max: usize) -> Vec<String> {
+    let mut hs: Vec<u64> = doc
+        .entities()
+        .filter_map(|e| match e {
+            EntityType::Unknown(u) if u.dxf_name == class && u.raw_dwg_data.is_some() => {
+                Some(u.common.handle.value())
+            }
+            _ => None,
+        })
+        .collect();
+    hs.sort_unstable();
+    hs.dedup();
+    // Prefer model-space owned templates first for cleaner local coordinates.
+    let ms = doc.header.model_space_block_handle.value();
+    let is_ms_owned: std::collections::HashSet<u64> = doc
+        .block_records
+        .iter()
+        .filter(|br| br.handle.value() == ms || br.name.eq_ignore_ascii_case("*Model_Space"))
+        .flat_map(|br| br.entity_handles.iter().map(|h| h.value()))
+        .collect();
+    hs.sort_by_key(|h| if is_ms_owned.contains(h) { 0u8 } else { 1u8 });
+    hs.truncate(max);
+    hs.into_iter().map(|h| format!("0x{h:X}")).collect()
+}
+
+/// Apply a point transform `(x, y) -> (nx, ny)` to standard native `Line` and
+/// `LwPolyline` entities in `doc` selected by handle values. Returns count changed.
+pub fn transform_native_geometry(
+    doc: &mut CadDocument,
+    handles: &[u64],
+    f: &dyn Fn(f64, f64) -> Option<(f64, f64)>,
+) -> usize {
+    if handles.is_empty() {
+        return 0;
+    }
+    let hset: std::collections::HashSet<u64> = handles.iter().copied().collect();
+    let mut n = 0;
+    for ent in doc.entities_mut() {
+        let ch = ent.common().handle.value();
+        if !hset.contains(&ch) {
+            continue;
+        }
+        match ent {
+            EntityType::Line(l) => {
+                if let Some((x1, y1)) = f(l.start.x, l.start.y) {
+                    l.start.x = x1;
+                    l.start.y = y1;
+                }
+                if let Some((x2, y2)) = f(l.end.x, l.end.y) {
+                    l.end.x = x2;
+                    l.end.y = y2;
+                }
+                n += 1;
+            }
+            EntityType::LwPolyline(pl) => {
+                for v in &mut pl.vertices {
+                    if let Some((nx, ny)) = f(v.location.x, v.location.y) {
+                        v.location.x = nx;
+                        v.location.y = ny;
+                    }
+                }
+                n += 1;
+            }
+            EntityType::Circle(c) => {
+                if let Some((nx, ny)) = f(c.center.x, c.center.y) {
+                    c.center.x = nx;
+                    c.center.y = ny;
+                    n += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    n
 }
 
 fn short_val(v: &Value) -> String {
@@ -826,5 +1304,136 @@ mod tests {
             }
             let _ = std::fs::remove_file(&out);
         }
+    }
+}
+
+
+#[cfg(test)]
+mod clone_tests {
+    use super::*;
+    use crate::wallgeom;
+
+    #[test]
+    fn clone_native_wall_and_column_to_new_handles_survives_disk_roundtrip() {
+        let ws = workspace_root();
+        let src = ws.join("out/exp_space/t1-src.dwg");
+        if !src.exists() {
+            return;
+        }
+        let tmp = std::env::temp_dir().join(format!("palpa-clone-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let in_dwg = tmp.join("in.dwg");
+        std::fs::copy(&src, &in_dwg).unwrap();
+
+        let bodies0 = crate::filer::bodies(&in_dwg, None).unwrap();
+        let wall_body = bodies0.iter().find(|b| b.class == "TCH_WALL").expect("wall body");
+        let col_body = bodies0.iter().find(|b| b.class == "TCH_COLUMN").expect("column body");
+
+        let mut doc = load_doc(&in_dwg).unwrap();
+        let schema_dir = ws.join("schema/classes");
+        let reg = Registry::load_dir(&schema_dir).unwrap();
+        let opts = DecodeOptions::new(crate::version_code(doc.version));
+
+        // Template wall override: shift axis by (+1200, +800) and set height 3456.
+        let vb0 = verified_body_schema(&reg, "TCH_WALL", &wall_body.main, &wall_body.text, &opts).unwrap();
+        let blob0 = match vb0.decoded.field("blob_raw") {
+            Some(Value::Bytes(b)) => b.clone(),
+            _ => panic!("wall blob missing"),
+        };
+        let g0 = wallgeom::from_blob(&blob0).unwrap();
+        let ns = (g0.start[0] + 1200.0, g0.start[1] + 800.0);
+        let ne = (g0.end[0] + 1200.0, g0.end[1] + 800.0);
+        let nblob = wallgeom::set_wall_axis_height(&blob0, ns, ne, 3456.0).unwrap();
+        let mut ov_w = BTreeMap::new();
+        ov_w.insert("blob_raw".to_string(), Value::Bytes(nblob));
+
+        let rw = clone_custom_entity(
+            &mut doc,
+            &wall_body.handle,
+            &schema_dir,
+            &ov_w,
+            Some("PALPA_NEW_TCH"),
+        )
+        .expect("clone native wall must succeed");
+        assert_ne!(rw.new_handle_hex.to_uppercase(), wall_body.handle.to_uppercase());
+        assert!(rw.native_patched);
+
+        let mut ov_c = BTreeMap::new();
+        ov_c.insert("d1d0".to_string(), Value::Float(4123.0));
+        let rc = clone_custom_entity(
+            &mut doc,
+            &col_body.handle,
+            &schema_dir,
+            &ov_c,
+            None,
+        )
+        .expect("clone native column must succeed");
+        assert_ne!(rc.new_handle, rw.new_handle);
+
+        // Write to disk and reload from disk — real file verification.
+        let out_dwg = tmp.join("out.dwg");
+        save_dwg(&doc, &out_dwg).unwrap();
+        let bodies_after = crate::filer::bodies(&out_dwg, None).unwrap();
+        assert_eq!(
+            bodies_after.len(),
+            bodies0.len() + 2,
+            "native TCH body count must grow by exactly 2 on disk"
+        );
+
+        // Template body unchanged bit-for-bit on disk.
+        let tpl_after = bodies_after
+            .iter()
+            .find(|b| b.handle.eq_ignore_ascii_case(&wall_body.handle))
+            .expect("template still present");
+        assert_eq!(tpl_after.main, wall_body.main, "template main unchanged");
+        assert_eq!(tpl_after.text, wall_body.text, "template text unchanged");
+
+        // Find new bodies in disk filer dump: they must carry TCH_WALL / TCH_COLUMN class names.
+        let nw = bodies_after
+            .iter()
+            .find(|b| b.handle.parse::<u64>().ok() == Some(rw.new_handle) || {
+                u64::from_str_radix(b.handle.trim_start_matches("0x"), 16).ok() == Some(rw.new_handle)
+            })
+            .expect("new wall body present on disk by handle");
+        assert_eq!(nw.class, "TCH_WALL", "cloned entity must be native TCH_WALL class on disk");
+        let vbw = verified_body_schema(&reg, "TCH_WALL", &nw.main, &nw.text, &opts).unwrap();
+        let blob_w = match vbw.decoded.field("blob_raw") {
+            Some(Value::Bytes(b)) => b.clone(),
+            _ => panic!("new wall blob"),
+        };
+        let gw = wallgeom::from_blob(&blob_w).unwrap();
+        assert!((gw.height - 3456.0).abs() < 1e-6);
+        assert!((gw.start[0] - ns.0).abs() < 1e-6 && (gw.start[1] - ns.1).abs() < 1e-6);
+
+        let nc = bodies_after
+            .iter()
+            .find(|b| u64::from_str_radix(b.handle.trim_start_matches("0x"), 16).ok() == Some(rc.new_handle))
+            .expect("new column body on disk");
+        assert_eq!(nc.class, "TCH_COLUMN");
+
+        // Reload with acadrust and check model-space block record membership + layer handle resolution.
+        let doc2 = load_doc(&out_dwg).unwrap();
+        let e_w = doc2.get_entity(Handle::new(rw.new_handle)).expect("reloaded new entity in doc");
+        let EntityType::Unknown(uw) = e_w else { panic!("reloaded must be Unknown custom entity") };
+        assert_eq!(uw.dxf_name, "TCH_WALL");
+        assert_eq!(uw.common.layer, "PALPA_NEW_TCH", "new layer handle resolved from remapped handle stream");
+        let in_ms = doc2
+            .block_records
+            .iter()
+            .find(|br| br.name.eq_ignore_ascii_case("*Model_Space"))
+            .map(|br| br.entity_handles.iter().any(|h| h.value() == rw.new_handle))
+            .unwrap_or(false);
+        assert!(in_ms, "new native entity must be listed in model space entity_handles");
+        assert_eq!(uw.common.owner_handle.value(), doc2.header.model_space_block_handle.value());
+        // Column also in model space.
+        let in_ms_c = doc2
+            .block_records
+            .iter()
+            .find(|br| br.name.eq_ignore_ascii_case("*Model_Space"))
+            .map(|br| br.entity_handles.iter().any(|h| h.value() == rc.new_handle))
+            .unwrap_or(false);
+        assert!(in_ms_c, "cloned column must also be in model space");
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

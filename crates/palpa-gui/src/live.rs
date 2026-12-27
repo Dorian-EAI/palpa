@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::tianz::{column_point_entries, ColumnOutline, TchObject};
-use crate::tianz_ui::{self, ColumnParams, OpeningParams, WallParams};
+use crate::tianz_ui::{self, ColumnParams, OpeningParams, StairParams, WallParams};
 
 /// Layer carrying Palpa-updated / newly placed TCH parametric geometry.
 pub const LAYER_TCH: &str = "PALPA_TCH";
@@ -111,13 +111,36 @@ pub fn object_geometry(o: &TchObject) -> (Vec<Seg>, Vec<(f64, f64, f64)>) {
             (Vec::new(), Vec::new())
         }
         "TCH_COLUMN" => o.outline.as_ref().map(outline_geometry).unwrap_or_default(),
+        "PALPA_STAIR" => {
+            let segs = stair_plan_segments(
+                field_or(o, "stair_height", 3000.0),
+                field_or(o, "first", 10.0) as i32,
+                field_or(o, "second", 10.0) as i32,
+                field_or(o, "riser", 150.0),
+                field_or(o, "tread", 270.0),
+                field_or(o, "well", 2560.0),
+                field_or(o, "flight", 1230.0),
+                field_or(o, "gap", 100.0),
+                o.anchor.unwrap_or((0.0, 0.0)),
+                field_or(o, "dir_x", 1.0),
+                field_or(o, "dir_y", 0.0),
+            );
+            (segs, Vec::new())
+        }
         _ => (Vec::new(), Vec::new()),
     }
 }
 
 /// Should this object carry `PALPA_TCH` overlay geometry on canvas/in DWG?
 pub fn needs_overlay(o: &TchObject) -> bool {
+    if o.edit.base_faces_moved {
+        return false;
+    }
     o.modified || o.is_new
+}
+
+fn field_or(o: &TchObject, k: &str, dflt: f64) -> f64 {
+    tianz_ui::field_f64(o, k).unwrap_or(dflt)
 }
 
 // ── Store sync ─────────────────────────────────────────────────────────────
@@ -257,6 +280,24 @@ pub fn native_overrides_for(o: &TchObject) -> BTreeMap<String, CodecValue> {
                 ov.insert(name, CodecValue::Point2(p));
             }
         }
+        "TCH_RECTSTAIR" => {
+            for (k, target) in [
+                ("d138", CodecValue::Float(field_or(o, "d138", 150.0))),
+                ("d140", CodecValue::Float(field_or(o, "d140", 270.0))),
+                ("d148", CodecValue::Float(field_or(o, "d148", 1200.0))),
+                ("d150", CodecValue::Float(field_or(o, "d150", 1200.0))),
+            ] {
+                if o.fields.contains_key(k) {
+                    ov.insert(k.to_string(), target);
+                }
+            }
+            if o.fields.contains_key("u178") {
+                ov.insert("u178".to_string(), CodecValue::Int(field_or(o, "u178", 9.0) as i64));
+            }
+            if o.fields.contains_key("u179") {
+                ov.insert("u179".to_string(), CodecValue::Int(field_or(o, "u179", 9.0) as i64));
+            }
+        }
         _ => {}
     }
     ov
@@ -272,7 +313,13 @@ fn current_blob_for_wall(o: &TchObject) -> Option<([f64; 2], Vec<u8>)> {
         .map(|i| u8::from_str_radix(&hs[i * 2..i * 2 + 2], 16).ok())
         .collect::<Option<Vec<u8>>>()?;
     let w = o.wall.as_ref()?;
-    let patched = palpa_dwg::wallgeom::set_wall_faces_height(&raw, w.faces, w.height).ok()?;
+    let patched = palpa_dwg::wallgeom::set_wall_axis_height(
+        &raw,
+        (w.start[0], w.start[1]),
+        (w.end[0], w.end[1]),
+        w.height,
+    )
+    .ok()?;
     Some((w.faces, patched))
 }
 
@@ -282,14 +329,15 @@ pub fn patch_native_for_object(
     schema_dir: &Path,
     o: &TchObject,
 ) -> Result<Option<PatchReport>, String> {
-    if o.is_new {
+    if o.is_new && o.edit.native_tch_handle.is_none() {
         return Ok(None);
     }
     let ov = native_overrides_for(o);
     if ov.is_empty() {
         return Ok(None);
     }
-    writeback::patch_custom_entity(doc, &o.handle, schema_dir, &ov).map(Some)
+    let target = o.edit.native_tch_handle.as_deref().unwrap_or(&o.handle);
+    writeback::patch_custom_entity(doc, target, schema_dir, &ov).map(Some)
 }
 
 // ── Layer commands (wired Tianzheng 图层控制 commands) ─────────────────────
@@ -382,6 +430,10 @@ pub enum PlaceJob {
     Column {
         p: ColumnParams,
     },
+    Stair {
+        p: StairParams,
+        start: Option<(f64, f64)>,
+    },
 }
 
 impl PlaceJob {
@@ -390,6 +442,7 @@ impl PlaceJob {
             PlaceJob::Wall { .. } => "墙",
             PlaceJob::Opening { .. } => "门窗",
             PlaceJob::Column { .. } => "柱",
+            PlaceJob::Stair { .. } => "楼梯",
         }
     }
 
@@ -410,9 +463,17 @@ impl PlaceJob {
                 if p.kind == 1 { "窗" } else { "门" }, p.width, p.height
             ),
             PlaceJob::Column { p } => format!(
-                "放置新{}（{:.0}×{:.0}，高 {:.0}）：点击画布确定中心点（Esc/右键结束）",
+                "放置新{}（{:.0}×{:.0}，高 {:.0}，转角 {:.0}°）：点击画布确定中心点（Esc/右键结束）",
                 if p.shape == 1 { "圆柱" } else { "柱" },
-                p.width, p.depth, p.height
+                p.width, p.depth, p.height, p.angle
+            ),
+            PlaceJob::Stair { start: None, p } => format!(
+                "放置双跑楼梯几何（{} 步 = {}+{}，踏步宽 {:.0}）：点击【起点】（Esc/右键退出）",
+                p.first + p.second, p.first, p.second, p.tread
+            ),
+            PlaceJob::Stair { start: Some(s), .. } => format!(
+                "放置双跑楼梯几何：已取起点 ({:.0}, {:.0})，请点击【一跑方向点】",
+                s.0, s.1
             ),
         }
     }
@@ -443,6 +504,11 @@ impl PlaceJob {
                 )
             }
             PlaceJob::Column { p } => outline_geometry(&column_outline_for_params(p, cursor)),
+            PlaceJob::Stair { start: Some(s), p } => {
+                let segs = stair_plan_segments(p.height, p.first, p.second, p.riser, p.tread, p.well, p.flight, p.gap, *s, cursor.0 - s.0, cursor.1 - s.1);
+                (segs, Vec::new())
+            }
+            PlaceJob::Stair { .. } => (Vec::new(), Vec::new()),
         }
     }
 
@@ -459,6 +525,11 @@ impl PlaceJob {
     ) -> PlaceStep {
         *seq += 1;
         let handle = format!("NEW-{:03}", *seq);
+        if let PlaceJob::Opening { p } = self {
+            if p.count > 1 {
+                return click_opening_batch(p, world, objects, seq, drawing, cad_doc);
+            }
+        }
         let mut obj = match self {
             PlaceJob::Wall { p, start } => {
                 if p.left + p.right <= 0.0 || p.height <= 0.0 {
@@ -500,6 +571,7 @@ impl PlaceJob {
                             canvas_handles: Vec::new(),
                             native_handles: Vec::new(),
                             outline: None,
+                            edit: crate::tianz::EditState::default(),
                         };
                         o.fields.insert("left".into(), json!(p.left));
                         o.fields.insert("right".into(), json!(p.right));
@@ -524,6 +596,9 @@ impl PlaceJob {
                 fields.insert("rotation".to_string(), json!(snap.rot));
                 fields.insert("insert_x".to_string(), json!(snap.x));
                 fields.insert("insert_y".to_string(), json!(snap.y));
+                if !p.number.trim().is_empty() {
+                    fields.insert("palpa_number".to_string(), json!(p.number.trim()));
+                }
                 TchObject {
                     handle,
                     class: "TCH_OPENING".into(),
@@ -538,6 +613,7 @@ impl PlaceJob {
                     canvas_handles: Vec::new(),
                     native_handles: Vec::new(),
                     outline: None,
+                    edit: crate::tianz::EditState::default(),
                 }
             }
             PlaceJob::Column { p } => {
@@ -565,7 +641,56 @@ impl PlaceJob {
                     canvas_handles: Vec::new(),
                     native_handles: Vec::new(),
                     outline: Some(outline),
+                    edit: crate::tianz::EditState { applied_angle_deg: p.angle, ..Default::default() },
                 }
+            }
+            PlaceJob::Stair { p, start } => {
+                if p.first <= 0 || p.second < 0 || p.tread <= 0.0 || p.flight <= 0.0 {
+                    return PlaceStep::Rejected("楼梯步数/踏步宽/梯段宽参数非法".into());
+                }
+                let (sx, sy) = match *start {
+                    None => {
+                        *start = Some(world);
+                        return PlaceStep::Progress(format!(
+                            "已取楼梯起点 ({:.0}, {:.0})，请点击一跑方向点确定上行方向",
+                            world.0, world.1
+                        ));
+                    }
+                    Some(s) => (s.0, s.1),
+                };
+                let (dx, dy) = (world.0 - sx, world.1 - sy);
+                let len = dx.hypot(dy);
+                if len < 300.0 {
+                    return PlaceStep::Rejected("方向距离太近（<300mm），请重新点方向点或 Esc 退出".into());
+                }
+                *start = None;
+                let mut o = TchObject {
+                    handle: handle.clone(),
+                    class: "PALPA_STAIR".into(),
+                    layer: Some("STAIR".into()),
+                    variant: None,
+                    verified: true,
+                    fields: BTreeMap::new(),
+                    anchor: Some((sx, sy)),
+                    wall: None,
+                    modified: false,
+                    is_new: true,
+                    canvas_handles: Vec::new(),
+                    native_handles: Vec::new(),
+                    outline: None,
+                    edit: crate::tianz::EditState::default(),
+                };
+                for (k, v) in [
+                    ("stair_height", p.height), ("riser", p.riser), ("tread", p.tread),
+                    ("well", p.well), ("flight", p.flight), ("gap", p.gap),
+                ] {
+                    o.fields.insert(k.to_string(), json!(v));
+                }
+                o.fields.insert("first".into(), json!(p.first as i64));
+                o.fields.insert("second".into(), json!(p.second as i64));
+                o.fields.insert("dir_x".into(), json!(dx / len));
+                o.fields.insert("dir_y".into(), json!(dy / len));
+                o
             }
         };
 
@@ -576,12 +701,21 @@ impl PlaceJob {
         if let Some(doc) = cad_doc.as_deref_mut() {
             sync_object_native(doc, &mut obj);
         }
-        let msg = format!(
-            "已放置新建{} {}（写入画布与待保存 DWG 的标准几何图层 {}；非原生 TCH 类记录）。可继续点击放置，Esc/右键结束",
-            obj_class_cn(&obj.class),
-            obj.handle,
-            LAYER_TCH
-        );
+        let msg = if obj.class == "PALPA_STAIR" {
+            format!(
+                "已放置双跑楼梯平面几何（一跑 {} 步、二跑 {} 步、梯段宽/踏步宽按参数生成标准线段到图层 {}；非原生 TCH_RECTSTAIR 实例，参数在右栏特性可见）。继续点下一组起点或 Esc/右键结束",
+                tianz_ui::field_f64(&obj, "first").unwrap_or(10.0),
+                tianz_ui::field_f64(&obj, "second").unwrap_or(10.0),
+                obj.layer.as_deref().unwrap_or("STAIR")
+            )
+        } else {
+            format!(
+                "已放置新建{} {}（标准几何图层 {}，非原生 TCH 类记录）。可继续点击放置，Esc/右键结束",
+                obj_class_cn(&obj.class),
+                obj.handle,
+                obj.layer.as_deref().unwrap_or(LAYER_TCH)
+            )
+        };
         objects.push(obj);
         PlaceStep::Placed {
             index: objects.len() - 1,
@@ -595,6 +729,7 @@ fn obj_class_cn(class: &str) -> &'static str {
         "TCH_WALL" => "墙",
         "TCH_OPENING" => "门窗",
         "TCH_COLUMN" => "柱",
+        "PALPA_STAIR" => "双跑楼梯几何",
         _ => "构件",
     }
 }
@@ -1053,6 +1188,511 @@ pub fn run_plan(form: &PlanForm) -> Result<PlanRun, String> {
     })
 }
 
+
+fn click_opening_batch(
+    p: &OpeningParams,
+    world: (f64, f64),
+    objects: &mut Vec<TchObject>,
+    seq: &mut u64,
+    drawing: &mut Drawing,
+    mut cad_doc: Option<&mut CadDocument>,
+) -> PlaceStep {
+    if p.kind > 1 {
+        return PlaceStep::Rejected("画布放置暂支持普通门（0）与普通窗（1）".into());
+    }
+    if p.width <= 0.0 || p.height <= 0.0 {
+        return PlaceStep::Rejected("门窗宽/高必须大于 0".into());
+    }
+    let count = p.count.clamp(1, 50);
+    let pitch = p.width + p.distance.max(0.0);
+    let first_idx = objects.len();
+    let base_snap = opening_snap(world, objects);
+    let (ux, uy) = (base_snap.rot.cos(), base_snap.rot.sin());
+    for i in 0..count {
+        *seq += 1;
+        let ix = base_snap.x + ux * (i as f64 * pitch);
+        let iy = base_snap.y + uy * (i as f64 * pitch);
+        let h = format!("NEW-{:03}", *seq);
+        let mut fields = BTreeMap::new();
+        fields.insert("width".to_string(), json!(p.width));
+        fields.insert("height".to_string(), json!(p.height));
+        fields.insert("insert_z".to_string(), json!(p.sill));
+        fields.insert("kind".to_string(), json!(p.kind as i64));
+        fields.insert("depth".to_string(), json!(base_snap.depth));
+        fields.insert("rotation".to_string(), json!(base_snap.rot));
+        fields.insert("insert_x".to_string(), json!(ix));
+        fields.insert("insert_y".to_string(), json!(iy));
+        if !p.number.trim().is_empty() {
+            fields.insert("palpa_number".to_string(), json!(format!("{}-{}", p.number.trim(), i + 1)));
+        }
+        let mut o = TchObject {
+            handle: h,
+            class: "TCH_OPENING".into(),
+            layer: Some(if p.kind == 1 { "WINDOW" } else { "DOOR" }.into()),
+            variant: None,
+            verified: false,
+            fields,
+            anchor: Some((ix, iy)),
+            wall: None,
+            modified: false,
+            is_new: true,
+            canvas_handles: Vec::new(),
+            native_handles: Vec::new(),
+            outline: None,
+            edit: crate::tianz::EditState::default(),
+        };
+        sync_object_canvas(drawing, &mut o);
+        if let Some(doc) = cad_doc.as_deref_mut() {
+            sync_object_native(doc, &mut o);
+        }
+        objects.push(o);
+    }
+    let (fx, fy) = objects[first_idx].anchor.unwrap_or(world);
+    PlaceStep::Placed {
+        index: first_idx,
+        message: format!(
+            "已沿墙方向按净距 {:.0} 连续布置 {} 个{} {:.0}×{:.0}（首个在 ({:.0}, {:.0})）",
+            p.distance, count, if p.kind == 1 { "窗" } else { "门" }, p.width, p.height, fx, fy
+        ),
+    }
+}
+
+pub fn transform_drawing_entities(
+    drawing: &mut Drawing,
+    handles: &[u64],
+    f: &dyn Fn(f64, f64) -> Option<(f64, f64)>,
+) -> usize {
+    let Some(store) = drawing.space_mut(&palpa_cad::doc::Space::Model) else {
+        return 0;
+    };
+    let mut n = 0;
+    for h in handles {
+        store.modify(Handle(*h), |ent| match &mut ent.kind {
+            EntityKind::Line(ln) => {
+                if let Some((x1, y1)) = f(ln.a.x, ln.a.y) {
+                    ln.a.x = x1;
+                    ln.a.y = y1;
+                }
+                if let Some((x2, y2)) = f(ln.b.x, ln.b.y) {
+                    ln.b.x = x2;
+                    ln.b.y = y2;
+                }
+                n += 1;
+            }
+            EntityKind::LwPolyline(pl) => {
+                for v in &mut pl.vertices {
+                    if let Some((nx, ny)) = f(v.p.x, v.p.y) {
+                        v.p.x = nx;
+                        v.p.y = ny;
+                    }
+                }
+                n += 1;
+            }
+            _ => {}
+        });
+    }
+    n
+}
+
+fn model_segments(drawing: &Drawing) -> Vec<(f64, f64, f64, f64, u64)> {
+    let mut out = Vec::new();
+    let Some(store) = drawing.space(&palpa_cad::doc::Space::Model) else {
+        return out;
+    };
+    for e in store.iter() {
+        if e.common.layer.eq_ignore_ascii_case(LAYER_TCH) {
+            continue;
+        }
+        let h = e.handle.0;
+        match &e.kind {
+            EntityKind::Line(ln) => {
+                out.push((ln.a.x, ln.a.y, ln.b.x, ln.b.y, h));
+            }
+            EntityKind::LwPolyline(pl) => {
+                let n = pl.vertices.len();
+                if n < 2 {
+                    continue;
+                }
+                let cnt = if pl.closed { n } else { n - 1 };
+                for i in 0..cnt {
+                    let a = pl.vertices[i].p;
+                    let b = pl.vertices[(i + 1) % n].p;
+                    out.push((a.x, a.y, b.x, b.y, h));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn dominant_side_cluster(
+    segs: &[(f64, f64, f64, f64, u64)],
+    sx: f64, sy: f64, ex: f64, ey: f64, positive: bool,
+) -> Option<(f64, Vec<u64>)> {
+    let dx = ex - sx;
+    let dy = ey - sy;
+    let l = (dx * dx + dy * dy).sqrt();
+    if l < 50.0 {
+        return None;
+    }
+    let (ux, uy) = (dx / l, dy / l);
+    let (nx, ny) = (-uy, ux);
+    let mut cand: Vec<(f64, u64)> = Vec::new();
+    for &(x1, y1, x2, y2, h) in segs {
+        let (ldx, ldy) = (x2 - x1, y2 - y1);
+        let ll = (ldx * ldx + ldy * ldy).sqrt();
+        if ll < 40.0 || (ldx * uy - ldy * ux).abs() / ll > 0.012 {
+            continue;
+        }
+        let mx = (x1 + x2) / 2.0;
+        let my = (y1 + y2) / 2.0;
+        let off = (mx - sx) * nx + (my - sy) * ny;
+        if (positive && off <= 10.0) || (!positive && off >= -10.0) {
+            continue;
+        }
+        if off.abs() > 600.0 {
+            continue;
+        }
+        let t1 = (x1 - sx) * ux + (y1 - sy) * uy;
+        let t2 = (x2 - sx) * ux + (y2 - sy) * uy;
+        let ov = l.min(t1.max(t2)) - 0.0_f64.max(t1.min(t2));
+        if ov > 0.45 * l.min(ll) {
+            cand.push((off, h));
+        }
+    }
+    if cand.is_empty() {
+        return None;
+    }
+    let mut votes: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
+    for (off, _) in &cand {
+        *votes.entry((off / 5.0).round() as i64).or_insert(0) += 1;
+    }
+    let (&best_bin, _) = votes.iter().max_by(|(a_bin, a_v), (b_bin, b_v)| {
+        a_v.cmp(b_v).then_with(|| {
+            // Tie-breaker: smaller |offset| (closer to wall axis) wins.
+            (b_bin.abs() as i64).cmp(&(a_bin.abs() as i64))
+        })
+    })?;
+    let center = best_bin as f64 * 5.0;
+    let mut hs: Vec<u64> = cand
+        .iter()
+        .filter(|(o, _)| (o - center).abs() <= 5.0)
+        .map(|(_, h)| *h)
+        .collect();
+    hs.sort_unstable();
+    hs.dedup();
+    if hs.is_empty() {
+        return None;
+    }
+    let mut sum = 0.0;
+    for h in &hs {
+        let vals: Vec<f64> = cand.iter().filter(|(_, ch)| ch == h).map(|(o, _)| *o).collect();
+        sum += vals.iter().sum::<f64>() / vals.len().max(1) as f64;
+    }
+    Some((sum / hs.len() as f64, hs))
+}
+
+pub fn measure_wall_faces(
+    drawing: &Drawing,
+    start: (f64, f64),
+    end: (f64, f64),
+) -> Option<[f64; 2]> {
+    let segs = model_segments(drawing);
+    let pos = dominant_side_cluster(&segs, start.0, start.1, end.0, end.1, true)?;
+    let neg = dominant_side_cluster(&segs, start.0, start.1, end.0, end.1, false)?;
+    Some([pos.0, -neg.0])
+}
+
+pub fn move_wall_face_lines(
+    drawing: &mut Drawing,
+    cad_doc: Option<&mut CadDocument>,
+    o: &mut TchObject,
+    new_left: f64,
+    new_right: f64,
+) -> Result<String, String> {
+    let Some(w) = o.wall.as_ref() else {
+        return Err("非墙体对象，无轴线".into());
+    };
+    let (sx, sy) = (w.start[0], w.start[1]);
+    let (ex, ey) = (w.end[0], w.end[1]);
+    let segs = model_segments(drawing);
+    let pos = dominant_side_cluster(&segs, sx, sy, ex, ey, true);
+    let neg = dominant_side_cluster(&segs, sx, sy, ex, ey, false);
+    let (Some((pos_off, pos_hs)), Some((neg_off, neg_hs))) = (pos, neg) else {
+        return Err("画布模型空间未匹配到该墙两侧面线，改用叠加线显示".into());
+    };
+
+    let dx = ex - sx;
+    let dy = ey - sy;
+    let l = (dx * dx + dy * dy).sqrt().max(1e-6);
+    let (ux, uy) = (dx / l, dy / l);
+    let (nx, ny) = (-uy, ux);
+    let d_pos = new_left - pos_off;
+    let d_neg = (-new_right) - neg_off;
+
+    let mut handles: Vec<u64> = pos_hs.iter().chain(neg_hs.iter()).copied().collect();
+    handles.sort_unstable();
+    handles.dedup();
+
+    let f = move |x: f64, y: f64| -> Option<(f64, f64)> {
+        let off = (x - sx) * nx + (y - sy) * ny;
+        let t = (x - sx) * ux + (y - sy) * uy;
+        if t < -250.0 || t > l + 250.0 {
+            return None;
+        }
+        if (off - pos_off).abs() <= 6.0 && d_pos.abs() > 1e-9 {
+            return Some((x + nx * d_pos, y + ny * d_pos));
+        }
+        if (off - neg_off).abs() <= 6.0 && d_neg.abs() > 1e-9 {
+            return Some((x + nx * d_neg, y + ny * d_neg));
+        }
+        None
+    };
+
+    let n_canvas = transform_drawing_entities(drawing, &handles, &f);
+    let mut n_native = 0;
+    if let Some(doc) = cad_doc {
+        n_native = writeback::transform_native_geometry(doc, &handles, &f);
+    }
+    if n_canvas == 0 && n_native == 0 {
+        return Err("两侧面线顶点位移数为 0".into());
+    }
+    o.edit.measured_faces = Some([new_left, new_right]);
+    if let Some(wm) = o.wall.as_mut() {
+        wm.faces = [new_left, new_right];
+    }
+    Ok(format!(
+        "原地平移底图墙面线：左 {pos_off:.1}→{new_left:.1}（移动 {d_pos:+.1}mm），右 {:.1}→{new_right:.1}；画布改 {n_canvas} 个图元、原生 DWG 改 {n_native} 个图元",
+        -neg_off
+    ))
+}
+
+/// Build field overrides for cloning a template to a newly placed object so
+/// the native instance lands at the NEW object's coordinates/size, never the
+/// template's position. Returns Err when geometry cannot be represented safely
+/// (caller falls back to standard CAD geometry instead of a misplaced native clone).
+pub fn build_clone_overrides(
+    doc: &CadDocument,
+    schema_dir: &Path,
+    template_handle_hex: &str,
+    new_obj: &TchObject,
+) -> Result<BTreeMap<String, CodecValue>, String> {
+    let mut ov = native_overrides_for(new_obj);
+    match new_obj.class.as_str() {
+        "TCH_WALL" | "TCH_CURTAIN_WALL" => {
+            let w = new_obj.wall.as_ref().ok_or_else(|| "新建墙缺少轴线几何".to_string())?;
+            let base_blob = match writeback::read_entity_field_value(doc, template_handle_hex, schema_dir, "blob_raw")? {
+                CodecValue::Bytes(b) => b,
+                _ => return Err("模板 blob_raw 非字节类型".into()),
+            };
+            let nb = palpa_dwg::wallgeom::set_wall_axis_height(
+                &base_blob,
+                (w.start[0], w.start[1]),
+                (w.end[0], w.end[1]),
+                w.height,
+            )?;
+            ov.insert("blob_raw".to_string(), CodecValue::Bytes(nb));
+        }
+        "TCH_OPENING" => {
+            let (cx, cy) = new_obj.anchor.ok_or_else(|| "新建门窗缺少插入点".to_string())?;
+            let rot = tianz_ui::field_f64(new_obj, "rotation").unwrap_or(0.0);
+            let sill = tianz_ui::opening_sill(new_obj).unwrap_or(0.0);
+            // Position keys on template: v9 uses pt138, standard v5 uses insert_x/insert_y (or pt138).
+            let has_pt138 = writeback::read_entity_field_value(doc, template_handle_hex, schema_dir, "pt138").is_ok();
+            if has_pt138 {
+                ov.insert("pt138".to_string(), CodecValue::Point3([cx, cy, sill]));
+            }
+            for (k, v) in [("insert_x", cx), ("insert_y", cy)] {
+                if writeback::read_entity_field_value(doc, template_handle_hex, schema_dir, k).is_ok() {
+                    ov.insert(k.to_string(), CodecValue::Float(v));
+                }
+            }
+            for rk in ["rotation", "d168"] {
+                if writeback::read_entity_field_value(doc, template_handle_hex, schema_dir, rk).is_ok() {
+                    ov.insert(rk.to_string(), CodecValue::Float(rot));
+                }
+            }
+        }
+        "TCH_COLUMN" => {
+            // Safe native clone requires matching flat outline vertex slots.
+            let out_pts = match &new_obj.outline {
+                Some(crate::tianz::ColumnOutline::Poly(pts)) => pts.clone(),
+                Some(crate::tianz::ColumnOutline::Circle { cx, cy, r }) => {
+                    // Circle outline in schema is two diameter endpoints (or center/radius slots).
+                    vec![(*cx - *r, *cy), (*cx + *r, *cy)]
+                }
+                None => return Err("新建柱缺少截面轮廓，拒绝生成位置/截面不确定的原生实例".into()),
+            };
+            // Read template outline field entries from template's own decoded fields.
+            let tpl_field_names = template_flat_point_keys(doc, template_handle_hex, schema_dir)?;
+            if tpl_field_names.len() != out_pts.len() {
+                return Err(format!(
+                    "新建柱轮廓顶点数 {} 与原生模板截面槽位数 {} 不匹配，为避免位置/截面失配仅生成标准几何",
+                    out_pts.len(), tpl_field_names.len()
+                ));
+            }
+            for (k, (px, py)) in tpl_field_names.into_iter().zip(out_pts.iter()) {
+                ov.insert(k, CodecValue::Point2([*px, *py]));
+            }
+        }
+        _ => {}
+    }
+    Ok(ov)
+}
+
+fn template_flat_point_keys(
+    doc: &CadDocument,
+    handle_hex: &str,
+    schema_dir: &Path,
+) -> Result<Vec<String>, String> {
+    let n_raw = writeback::read_entity_field_value(doc, handle_hex, schema_dir, "n_outline")?;
+    let n = match n_raw {
+        CodecValue::Float(f) => f as usize,
+        CodecValue::Int(i) => i as usize,
+        _ => 0,
+    };
+    if n == 0 || n > 64 {
+        return Err("模板 n_outline 无法读取".into());
+    }
+    // Probe candidate keys o{n}_pt{i} for i in 1..=n.
+    let mut keys = Vec::new();
+    for i in 1..=n {
+        let k = format!("o{n}_pt{i}");
+        if writeback::read_entity_field_value(doc, handle_hex, schema_dir, &k).is_ok() {
+            keys.push(k);
+        }
+    }
+    Ok(keys)
+}
+
+pub fn try_clone_native_for_new(
+    doc: &mut CadDocument,
+    schema_dir: &Path,
+    template_handle_hex: &str,
+    new_obj: &mut TchObject,
+    target_layer: Option<&str>,
+) -> Result<writeback::CloneReport, String> {
+    let ov = build_clone_overrides(doc, schema_dir, template_handle_hex, new_obj)?;
+    if ov.is_empty() {
+        return Err("无有效原生字段覆盖，拒绝空克隆".into());
+    }
+    let orig_wall = new_obj.wall.clone();
+    let orig_anchor = new_obj.anchor;
+    let orig_outline = new_obj.outline.clone();
+    let rep = writeback::clone_custom_entity(doc, template_handle_hex, schema_dir, &ov, target_layer)?;
+
+    // Backfill full native field table from the newly created native record itself.
+    let u_raw: Option<(Vec<u8>, i64, acadrust::DxfVersion)> = doc
+        .get_entity(acadrust::Handle::new(rep.new_handle))
+        .and_then(|e| match e {
+            acadrust::EntityType::Unknown(u) => u.raw_dwg_data.as_ref().map(|r| {
+                (r.clone(), u.dwg_handle_bits, u.dwg_source_version.unwrap_or(doc.version))
+            }),
+            _ => None,
+        });
+    if let Some((raw, hbits, ver)) = u_raw {
+        if let Some(at) = palpa_dwg::filer::layout(&raw, hbits, ver, true) {
+            let m = palpa_dwg::filer::main_stream(&raw, at);
+            let t = palpa_dwg::filer::text_stream(&raw, at);
+            if let Ok(reg) = palpa_schema::Registry::load_dir(schema_dir) {
+                let opts = palpa_codec::DecodeOptions::new(palpa_dwg::version_code(ver));
+                if let Ok(vb) = writeback::verified_body_schema(&reg, &rep.class, &m, &t, &opts) {
+                    let mut fmap = crate::tianz::fields_map(&vb.decoded);
+                    for (k, v) in &new_obj.fields {
+                        if !fmap.contains_key(k) {
+                            fmap.insert(k.clone(), v.clone());
+                        }
+                    }
+                    new_obj.fields = fmap;
+                }
+            }
+        }
+    }
+    // Keep the session's intended placement geometry on the model (must match what was encoded).
+    if orig_wall.is_some() {
+        new_obj.wall = orig_wall;
+    }
+    new_obj.anchor = orig_anchor;
+    if orig_outline.is_some() {
+        new_obj.outline = orig_outline;
+    }
+    Ok(rep)
+}
+
+pub fn stair_plan_segments(
+    height: f64,
+    first: i32,
+    second: i32,
+    riser: f64,
+    tread: f64,
+    well: f64,
+    flight: f64,
+    gap: f64,
+    origin: (f64, f64),
+    dir_x: f64,
+    dir_y: f64,
+) -> Vec<Seg> {
+    let dl = (dir_x * dir_x + dir_y * dir_y).sqrt();
+    let (ux, uy) = if dl > 1e-6 { (dir_x / dl, dir_y / dl) } else { (1.0, 0.0) };
+    let (nx, ny) = (-uy, ux);
+    let total_w = if well > 2.0 * flight { well } else { 2.0 * flight + gap };
+    let half_w = total_w / 2.0;
+    let fw = if flight > 0.0 { flight.min(half_w) } else { (total_w - gap) / 2.0 };
+    let f1 = first.max(1) as usize;
+    let f2 = second.max(0) as usize;
+    let n_per_flight = (f1.max(f2) as f64).max(1.0);
+    let flight_len = (n_per_flight * tread.max(50.0)).max(600.0);
+    let platform_len = (tread * 2.0).clamp(600.0, 1500.0);
+
+    let p = |u: f64, v: f64| -> [f64; 2] { [origin.0 + ux * u + nx * v, origin.1 + uy * u + ny * v] };
+    let mut segs = Vec::new();
+    let va_lo = -half_w;
+    let va_hi = -half_w + fw;
+    let vb_lo = half_w - fw;
+    let vb_hi = half_w;
+
+    for v in [va_lo, va_hi, vb_lo, vb_hi] {
+        segs.push((p(0.0, v), p(flight_len, v)));
+    }
+    segs.push((p(flight_len, va_lo), p(flight_len, vb_hi)));
+    segs.push((p(flight_len + platform_len, va_lo), p(flight_len + platform_len, vb_hi)));
+    segs.push((p(0.0, va_lo), p(0.0, va_hi)));
+    segs.push((p(0.0, vb_lo), p(0.0, vb_hi)));
+    segs.push((p(flight_len + platform_len, vb_lo), p(flight_len + platform_len, vb_hi)));
+
+    for i in 1..=f1 {
+        let u = i as f64 * tread;
+        if u <= flight_len + 1.0 {
+            segs.push((p(u, va_lo), p(u, va_hi)));
+        }
+    }
+    for i in 1..=f2 {
+        let u = flight_len - i as f64 * tread;
+        if u >= 0.0 {
+            segs.push((p(u, vb_lo), p(u, vb_hi)));
+        }
+    }
+
+    let bu = flight_len * 0.42;
+    segs.push((p(bu - 300.0, va_lo), p(bu + 300.0, va_hi)));
+    segs.push((p(bu + 300.0, vb_lo), p(bu - 300.0, vb_hi)));
+
+    let v_a_mid = (va_lo + va_hi) / 2.0;
+    let v_b_mid = (vb_lo + vb_hi) / 2.0;
+    let arrow = |segs: &mut Vec<Seg>, u0: f64, u1: f64, v: f64| {
+        segs.push((p(u0, v), p(u1, v)));
+        let hd = 180.0_f64.min((u1 - u0).abs() * 0.2);
+        let sgn = if u1 >= u0 { 1.0 } else { -1.0 };
+        segs.push((p(u1, v), p(u1 - sgn * hd, v + 110.0)));
+        segs.push((p(u1, v), p(u1 - sgn * hd, v - 110.0)));
+    };
+    arrow(&mut segs, 150.0, (f1 as f64 * tread * 0.5).min(flight_len * 0.35).max(300.0), v_a_mid);
+    arrow(&mut segs, flight_len - 150.0, (flight_len - (f2.max(1) as f64) * tread * 0.5).max(flight_len * 0.55), v_b_mid);
+    let _ = (height, riser);
+    segs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1079,6 +1719,7 @@ mod tests {
             canvas_handles: Vec::new(),
             native_handles: Vec::new(),
             outline: None,
+            edit: crate::tianz::EditState::default(),
         }
     }
 
@@ -1208,6 +1849,7 @@ mod tests {
             canvas_handles: Vec::new(),
             native_handles: Vec::new(),
             outline: None,
+            edit: crate::tianz::EditState::default(),
         };
         o.fields.insert("width".into(), json!(1200.0));
         o.fields.insert("insert_z".into(), json!(50.0));
@@ -1291,7 +1933,8 @@ mod tests {
             _ => panic!("blob"),
         };
         let wg = palpa_dwg::wallgeom::from_blob(&blob).unwrap();
-        assert_eq!(wg.faces, [180.0, 140.0], "wall faces persisted in native DWG");
+        assert_eq!(wg.faces, [100.0, 100.0], "unconfirmed face scalars preserved untouched (not width truth)");
+        assert!((wg.height - 3600.0).abs() < 1e-6, "wall height 3600 persisted natively");
         assert!((wg.height - 3600.0).abs() < 1e-6);
 
         let cb = after.iter().find(|b| b.handle == objs[ci].handle).unwrap();
@@ -1399,4 +2042,178 @@ mod tests {
         assert!(!bytes.is_empty() && out.exists());
         let _ = std::fs::remove_file(&out);
     }
+
+    #[test]
+    fn wall_face_stretch_moves_target_cluster_only_without_overlay() {
+        // Synthetic deterministic canvas: two face lines at +120 / -120, plus a parallel neighbor at +350.
+        let mut d = palpa_cad::new_drawing();
+        d.ensure_layer("0");
+        let add_line = |d: &mut Drawing, y: f64, x1: f64, x2: f64| -> u64 {
+            let kind = EntityKind::Line(DocLine { a: Vec3::new(x1, y, 0.0), b: Vec3::new(x2, y, 0.0) });
+            palpa_cad::add_model_entity(d, "0", kind).unwrap().0
+        };
+        let h_pos = add_line(&mut d, 120.0, -100.0, 4100.0);
+        let h_neg = add_line(&mut d, -120.0, -100.0, 4100.0);
+        let h_far = add_line(&mut d, 350.0, -100.0, 4100.0);
+        let n_before = d.space(&palpa_cad::doc::Space::Model).unwrap().len();
+
+        let mut o = TchObject {
+            handle: "SYN-1".into(), class: "TCH_WALL".into(), layer: Some("0".into()), variant: None,
+            verified: true, fields: BTreeMap::new(), anchor: Some((2000.0, 0.0)),
+            wall: Some(WallGeom { start: [0.0, 0.0, 0.0], end: [4000.0, 0.0, 0.0], height: 3000.0, faces: [120.0, 120.0], flags: 0 }),
+            modified: true, is_new: false, canvas_handles: Vec::new(), native_handles: Vec::new(),
+            outline: None, edit: crate::tianz::EditState::default(),
+        };
+        let mf = measure_wall_faces(&d, (0.0, 0.0), (4000.0, 0.0)).unwrap();
+        assert!((mf[0] - 120.0).abs() < 1e-6 && (mf[1] - 120.0).abs() < 1e-6, "mf={mf:?}");
+
+        let msg = move_wall_face_lines(&mut d, None, &mut o, 180.0, 150.0).unwrap();
+        assert!(msg.contains("原地平移"), "{msg}");
+        o.edit.base_faces_moved = true;
+        sync_object_canvas(&mut d, &mut o);
+        assert!(o.canvas_handles.is_empty(), "no overlay lines drawn after in-place move");
+        assert_eq!(d.space(&palpa_cad::doc::Space::Model).unwrap().len(), n_before, "entity count unchanged");
+
+        let get_y = |h: u64| -> f64 {
+            let e = d.space(&palpa_cad::doc::Space::Model).unwrap().get(palpa_cad::doc::Handle(h)).unwrap();
+            match &e.kind { EntityKind::Line(ln) => ln.a.y, _ => f64::NAN }
+        };
+        assert!((get_y(h_pos) - 180.0).abs() < 1e-6, "left line moved to +180, got {}", get_y(h_pos));
+        assert!((get_y(h_neg) - (-150.0)).abs() < 1e-6, "right line moved to -150, got {}", get_y(h_neg));
+        assert!((get_y(h_far) - 350.0).abs() < 1e-9, "far neighbor line at +350 untouched, got {}", get_y(h_far));
+
+        // Also check real sample measurability rate.
+        let ws = writeback::workspace_root();
+        let real = ws.join("out/exp_space/t1-src.dwg");
+        if real.exists() {
+            let (rd, _) = crate::open_any(&real).unwrap();
+            let objs = crate::tianz::load(&real).unwrap();
+            let measurable = objs.iter().filter(|o| o.wall.as_ref().and_then(|w| measure_wall_faces(&rd, (w.start[0], w.start[1]), (w.end[0], w.end[1]))).is_some()).count();
+            assert!(measurable >= 10, "real drawing measurable walls count >=10, got {measurable}");
+        }
+    }
+
+    #[test]
+    fn placed_native_clone_then_second_edit_still_patches_native_on_disk() {
+        let ws = writeback::workspace_root();
+        let real = ws.join("out/exp_space/t1-src.dwg");
+        if !real.exists() { return; }
+        let tmp = std::env::temp_dir().join(format!("palpa-newclone-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let src = tmp.join("src.dwg");
+        std::fs::copy(&real, &src).unwrap();
+
+        let (drawing, cad) = crate::open_any(&src).unwrap();
+        let mut cad_doc = cad.unwrap();
+        let mut session = Session::empty();
+        session.open_drawing(drawing, "t1", None);
+        let mut objs = crate::tianz::load(&src).unwrap();
+        let schema_dir = crate::tianz::schema_dir();
+
+        // Place a new native wall via PlaceJob at a free location near an existing wall's axis coords.
+        let (bx, by) = objs.iter().find_map(|o| o.wall.as_ref().map(|w| (w.end[0], w.end[1]))).unwrap();
+        let mut job = PlaceJob::Wall {
+            p: tianz_ui::WallParams { left: 150.0, right: 150.0, height: 3000.0, ..Default::default() },
+            start: None,
+        };
+        let mut seq = 0u64;
+        for pt in [(bx + 5000.0, by + 5000.0), (bx + 9000.0, by + 5000.0)] {
+            edit_drawing_tx(&mut session, "放置新墙", |d| {
+                let step = job.click(pt, &mut objs, &mut seq, d, Some(&mut cad_doc));
+                matches!(step, PlaceStep::Placed { .. })
+            });
+        }
+        let idx = objs.len() - 1;
+        assert!(objs[idx].is_new && objs[idx].edit.native_tch_handle.is_none());
+
+        // Clone into native TCH_WALL instance in model space (mirrors PalpaWindow hook).
+        let tpls = writeback::find_native_templates(&cad_doc, "TCH_WALL", 12);
+        assert!(!tpls.is_empty());
+        let mut rep_opt = None;
+        for t in &tpls {
+            if let Ok(r) = try_clone_native_for_new(&mut cad_doc, &schema_dir, t, &mut objs[idx], None) {
+                rep_opt = Some(r);
+                break;
+            }
+        }
+        let rep = rep_opt.expect("native clone for placed wall must succeed");
+        objs[idx].edit.native_tch_handle = Some(rep.new_handle_hex.clone());
+        objs[idx].handle = rep.new_handle_hex.clone();
+        objs[idx].is_new = true;
+
+        // Second edit on the NEWLY created native TCH object: change wall height to 4100 and move start/end.
+        let mut wp2 = tianz_ui::WallParams::from_selection(Some(&objs[idx]));
+        wp2.height = 4100.0;
+        tianz_ui::apply_dialog(&tianz_ui::ActiveDialog::Wall(wp2), &mut objs[idx]).unwrap();
+        let r2 = patch_native_for_object(&mut cad_doc, &schema_dir, &objs[idx]).unwrap().expect("patch cloned native");
+        assert!(!r2.changed.is_empty(), "second edit patches cloned native record");
+
+        // Save to disk and verify the new native TCH_WALL record carries height 4100 at the placed axis.
+        let (out_path, _, _) = save_native_dwg_verified(&cad_doc, Some(&src), &[]).unwrap();
+        let bodies = palpa_dwg::filer::bodies(&out_path, None).unwrap();
+        let new_h_dec = u64::from_str_radix(rep.new_handle_hex.trim_start_matches("0x"), 16).unwrap();
+        let nb = bodies.iter().find(|b| u64::from_str_radix(b.handle.trim_start_matches("0x"), 16).ok() == Some(new_h_dec))
+            .expect("new cloned TCH_WALL present in saved DWG filer bodies");
+        assert_eq!(nb.class, "TCH_WALL");
+        let reg = palpa_schema::Registry::load_dir(&schema_dir).unwrap();
+        let vb = writeback::verified_body_schema(&reg, "TCH_WALL", &nb.main, &nb.text, &palpa_codec::DecodeOptions::new(1027)).unwrap();
+        let bbytes = match vb.decoded.field("blob_raw") { Some(CodecValue::Bytes(b)) => b.clone(), _ => panic!("blob") };
+        let g = palpa_dwg::wallgeom::from_blob(&bbytes).unwrap();
+        assert!((g.height - 4100.0).abs() < 1e-6, "second native edit height 4100 persisted, got {}", g.height);
+        assert!(((g.end[0] - g.start[0]).hypot(g.end[1] - g.start[1]) - 4000.0).abs() < 1e-3, "wall axis length 4000 preserved");
+        let exp_sx = bx + 5000.0;
+        assert!((g.start[0] - exp_sx).abs() < 1e-3 && (g.start[1] - (by + 5000.0)).abs() < 1e-3,
+            "cloned native wall axis at placed coords ({},{}) expected ({},{})", g.start[0], g.start[1], exp_sx, by + 5000.0);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn multi_opening_spacing_and_stair_geometry_and_rotation() {
+        let mut objs: Vec<TchObject> = Vec::new();
+        // Existing wall along x from (0,0) to (12000,0) so opening snaps to y=0.
+        let mut wall = sample_wall_obj();
+        wall.wall = Some(WallGeom { start: [0.0, 0.0, 0.0], end: [12000.0, 0.0, 0.0], height: 3000.0, faces: [120.0, 120.0], flags: 0 });
+        objs.push(wall);
+        let mut d = palpa_cad::new_drawing();
+        let mut seq = 0u64;
+        let mut job = PlaceJob::Opening {
+            p: tianz_ui::OpeningParams { kind: 0, width: 900.0, height: 2100.0, sill: 0.0, distance: 200.0, count: 3, number: "M1".into(), ..Default::default() },
+        };
+        let r = job.click((3000.0, 30.0), &mut objs, &mut seq, &mut d, None);
+        assert!(matches!(r, PlaceStep::Placed { .. }));
+        assert_eq!(objs.len(), 4, "1 wall + 3 batch openings");
+        let xs: Vec<f64> = objs[1..].iter().map(|o| o.anchor.unwrap().0).collect();
+        assert!((xs[1] - xs[0] - 1100.0).abs() < 1e-6, "pitch = width 900 + net distance 200 = 1100, got {xs:?}");
+        assert!((xs[2] - xs[1] - 1100.0).abs() < 1e-6);
+        assert_eq!(objs[1].fields.get("palpa_number").and_then(|v| v.as_str()), Some("M1-1"));
+        assert_eq!(objs[3].fields.get("palpa_number").and_then(|v| v.as_str()), Some("M1-3"));
+
+        // Stair two-click placement produces double-flight geometry.
+        let mut sjob = PlaceJob::Stair {
+            p: tianz_ui::StairParams::default(),
+            start: None,
+        };
+        let r1 = sjob.click((50000.0, 50000.0), &mut objs, &mut seq, &mut d, None);
+        assert!(matches!(r1, PlaceStep::Progress(_)));
+        let r2 = sjob.click((50000.0, 53000.0), &mut objs, &mut seq, &mut d, None);
+        assert!(matches!(r2, PlaceStep::Placed { .. }));
+        let st = objs.last().unwrap();
+        assert_eq!(st.class, "PALPA_STAIR");
+        let (ssegs, _) = object_geometry(st);
+        assert!(ssegs.len() >= 20, "double-flight stair has plenty of tread/edge segments, got {}", ssegs.len());
+
+        // Column rotation on apply: 600x900 rect rotated by 90 deg swaps bbox w/d.
+        let mut col = sample_wall_obj();
+        col.class = "TCH_COLUMN".into();
+        col.wall = None;
+        col.fields.insert("d1d0".into(), json!(3000.0));
+        col.fields.insert("d1d8".into(), json!(0.0));
+        col.outline = Some(ColumnOutline::Poly(vec![(-300.0, -450.0), (300.0, -450.0), (300.0, 450.0), (-300.0, 450.0)]));
+        let mut cp = tianz_ui::ColumnParams::from_selection(Some(&col));
+        cp.angle = 90.0;
+        tianz_ui::apply_dialog(&tianz_ui::ActiveDialog::Column(cp), &mut col).unwrap();
+        let (bw, bd) = col.outline.as_ref().unwrap().bbox();
+        assert!((bw - 900.0).abs() < 1e-3 && (bd - 600.0).abs() < 1e-3, "90° rotation swaps bbox to (900,600), got ({bw},{bd})");
+    }
+
 }
