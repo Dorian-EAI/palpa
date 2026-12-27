@@ -23,6 +23,48 @@ use serde_json::Value;
 /// T20V8 天正面板命令表：分类、面板名称、命令别名（REA，见文件头注释）。
 pub const CATALOG: &str = include_str!("../assets/tch_commands.tsv");
 
+// ── Palpa theme: the logo tile yellow (#F2C14E) on warm dark panels ─────────
+
+/// Logo background yellow.
+pub const GOLD: egui::Color32 = egui::Color32::from_rgb(0xF2, 0xC1, 0x4E);
+/// Hermès-orange accent from the logo (`#FF6600` shortened for hover edges).
+pub const GOLD_DIM: egui::Color32 = egui::Color32::from_rgb(0x9C, 0x7A, 0x32);
+/// Dark ink used on yellow fills.
+pub const INK: egui::Color32 = egui::Color32::from_rgb(26, 22, 14);
+pub const PANEL_BG: egui::Color32 = egui::Color32::from_rgb(36, 33, 28);
+pub const DIALOG_BG: egui::Color32 = egui::Color32::from_rgb(46, 42, 34);
+pub const INPUT_BG: egui::Color32 = egui::Color32::from_rgb(24, 22, 18);
+pub const ROW_BG: egui::Color32 = egui::Color32::from_rgb(42, 38, 31);
+pub const BORDER: egui::Color32 = egui::Color32::from_rgb(92, 78, 48);
+pub const TEXT: egui::Color32 = egui::Color32::from_rgb(232, 226, 212);
+pub const TEXT_WEAK: egui::Color32 = egui::Color32::from_rgb(168, 158, 138);
+
+/// Install the yellow-accent theme into one panel / window's Ui.
+pub fn apply_theme(ui: &mut egui::Ui) {
+    let v = ui.visuals_mut();
+    v.dark_mode = true;
+    v.panel_fill = PANEL_BG;
+    v.window_fill = DIALOG_BG;
+    v.extreme_bg_color = INPUT_BG;
+    v.faint_bg_color = ROW_BG;
+    v.hyperlink_color = GOLD;
+    v.warn_fg_color = GOLD;
+    v.selection.bg_fill = GOLD;
+    v.selection.stroke = egui::Stroke::new(1.0, INK);
+    v.widgets.hovered.bg_fill = egui::Color32::from_rgb(74, 62, 38);
+    v.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(74, 62, 38);
+    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, GOLD);
+    v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, GOLD);
+    v.widgets.active.bg_fill = GOLD;
+    v.widgets.active.weak_bg_fill = GOLD;
+    v.widgets.active.bg_stroke = egui::Stroke::new(1.0, GOLD);
+    v.widgets.active.fg_stroke = egui::Stroke::new(1.0, INK);
+    v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, BORDER);
+    v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, TEXT);
+    v.widgets.open.bg_stroke = egui::Stroke::new(1.0, GOLD);
+    v.window_stroke = egui::Stroke::new(1.0, GOLD_DIM);
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Command {
     pub label: String,
@@ -84,16 +126,91 @@ impl DialogKind {
     }
 }
 
-/// Command aliases whose T20V8 parameter windows have a read-only dialog wired
-/// to the decoded TCH_* fields.
-pub fn implemented(command: &str) -> Option<DialogKind> {
+/// Tianzheng panel commands that Palpa actually executes (the rest only echo
+/// a "not wired" hint from the REA command table).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WiredCommand {
+    Dialog(DialogKind),
+    ObjectInfo,
+    ObjectEdit,
+}
+
+/// Map a T20V8 command alias to its wired handler. Parameter-window aliases
+/// belong to the same REA dialog family (TgWall / 改高度 / 改墙厚 all edit the
+/// wall parameter window, TOpening / 门窗参数 the opening window).
+pub fn wired(command: &str) -> Option<WiredCommand> {
     match command {
-        "TgWall" => Some(DialogKind::Wall),
-        "TOpening" => Some(DialogKind::Opening),
-        "TGColumn" => Some(DialogKind::Column),
-        "TRStair" => Some(DialogKind::Stair),
+        "TgWall" | "TChHeight" | "TWallThick" => {
+            Some(WiredCommand::Dialog(DialogKind::Wall))
+        }
+        "TOpening" | "TEWPara" => Some(WiredCommand::Dialog(DialogKind::Opening)),
+        "TGColumn" => Some(WiredCommand::Dialog(DialogKind::Column)),
+        "TRStair" => Some(WiredCommand::Dialog(DialogKind::Stair)),
+        "TObjinfo" => Some(WiredCommand::ObjectInfo),
+        "TObjEdit" => Some(WiredCommand::ObjectEdit),
         _ => None,
     }
+}
+
+/// Backwards-compatible view: which dialog a command opens, if any.
+pub fn implemented(command: &str) -> Option<DialogKind> {
+    match wired(command)? {
+        WiredCommand::Dialog(kind) => Some(kind),
+        _ => None,
+    }
+}
+
+/// Resolve a typed command line token: exact Chinese panel label first, then
+/// case-insensitive T20V8 alias.
+pub fn resolve_command(input: &str) -> Option<Command> {
+    let needle = input.trim();
+    if needle.is_empty() {
+        return None;
+    }
+    let cats = catalog();
+    let mut alias_hit: Option<Command> = None;
+    for cat in &cats {
+        for cmd in &cat.commands {
+            if cmd.label == needle {
+                return Some(cmd.clone());
+            }
+            if alias_hit.is_none() && cmd.command.eq_ignore_ascii_case(needle) {
+                alias_hit = Some(cmd.clone());
+            }
+        }
+    }
+    alias_hit
+}
+
+/// Pick the TCH object nearest to a canvas click in world coordinates.
+/// Walls are hit-tested along their axis segment; other objects at their
+/// placement anchor (opening insert point, column base point, text insert).
+pub fn pick_object(objects: &[TchObject], x: f64, y: f64, tol: f64) -> Option<usize> {
+    let mut best: Option<(f64, usize)> = None;
+    for (i, o) in objects.iter().enumerate() {
+        let d = match o.class.as_str() {
+            "TCH_WALL" | "TCH_CURTAIN_WALL" => o.wall.as_ref().map_or(f64::INFINITY, |w| {
+                dist_to_segment(x, y, w.start[0], w.start[1], w.end[0], w.end[1])
+            }),
+            _ => o
+                .anchor
+                .map_or(f64::INFINITY, |(ax, ay)| ((x - ax).powi(2) + (y - ay).powi(2)).sqrt()),
+        };
+        if d <= tol && best.map_or(true, |(bd, _)| d < bd) {
+            best = Some((d, i));
+        }
+    }
+    best.map(|(_, i)| i)
+}
+
+fn dist_to_segment(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+    let (dx, dy) = (bx - ax, by - ay);
+    let len2 = dx * dx + dy * dy;
+    if len2 <= 1e-12 {
+        return ((px - ax).powi(2) + (py - ay).powi(2)).sqrt();
+    }
+    let t = (((px - ax) * dx + (py - ay) * dy) / len2).clamp(0.0, 1.0);
+    ((px - (ax + t * dx)).powi(2) + (py - (ay + t * dy)).powi(2)).sqrt()
 }
 
 /// The Tianzheng command whose parameter window edits a given TCH class.
@@ -193,6 +310,10 @@ pub struct OpeningParams {
     pub distance: f64,
     pub count: i32,
     pub prefill: Option<String>,
+    /// 查表 dropdown: unique opening sizes from the drawing + session favorites.
+    pub show_table: bool,
+    /// 收藏: (kind, width, height, sill) presets kept for this dialog session.
+    pub favorites: Vec<(usize, f64, f64, f64)>,
 }
 
 impl Default for OpeningParams {
@@ -208,6 +329,8 @@ impl Default for OpeningParams {
             distance: 300.0,
             count: 1,
             prefill: None,
+            show_table: false,
+            favorites: Vec::new(),
         }
     }
 }
@@ -503,84 +626,253 @@ fn mm(v: f64) -> String {
 
 // ── Dialog rendering ────────────────────────────────────────────────────────
 
-const DIALOG_BG: egui::Color32 = egui::Color32::from_rgb(43, 46, 52);
+fn selected_object<'a>(objects: &'a [TchObject], selected: Option<usize>) -> Option<&'a TchObject> {
+    selected.and_then(|i| objects.get(i))
+}
 
-/// Draw the active parameter window; returns `true` when it should close.
+fn row(ui: &mut egui::Ui, key: &str, value: &str) {
+    ui.label(egui::RichText::new(key).color(TEXT_WEAK));
+    ui.label(egui::RichText::new(value).color(TEXT));
+    ui.end_row();
+}
+
+/// Draw the active parameter window. Returns the window rect so canvas clicks
+/// landing on the dialog are not treated as object picks. `apply` writes the
+/// dialog's parameters into the selected TCH object in memory, flags it
+/// modified and reports the old→new evidence in `status`.
 pub fn show_dialog(
     ctx: &egui::Context,
     active: &mut Option<ActiveDialog>,
-    selected: Option<&TchObject>,
-) {
-    let Some(dialog) = active.take() else { return };
-    let mut dialog = dialog;
+    objects: &mut [TchObject],
+    selected: Option<usize>,
+    status: &mut String,
+) -> Option<egui::Rect> {
+    let mut dialog = active.take()?;
     let mut open = true;
+    let mut apply = false;
     let title = match &dialog {
         ActiveDialog::Wall(_) => "绘制墙体 · 墙体 ｜ 玻璃幕",
         ActiveDialog::Opening(_) => "门窗 · TOpening",
         ActiveDialog::Column(_) => "标准柱 ｜ 异形柱",
         ActiveDialog::Stair(_) => "双跑楼梯",
     };
-    egui::Window::new(title)
+    let window = egui::Window::new(title)
         .default_pos([276.0, 108.0])
-        .default_width(380.0)
+        .default_width(392.0)
         .resizable(false)
         .collapsible(false)
         .open(&mut open)
-        .frame(egui::Frame::NONE.fill(DIALOG_BG).inner_margin(10.0))
-        .show(ctx, |ui| match &mut dialog {
-            ActiveDialog::Wall(p) => wall_dialog(ui, p, selected),
-            ActiveDialog::Opening(p) => opening_dialog(ui, p, selected),
-            ActiveDialog::Column(p) => column_dialog(ui, p, selected),
-            ActiveDialog::Stair(p) => stair_dialog(ui, p),
+        .frame(
+            egui::Frame::NONE
+                .fill(DIALOG_BG)
+                .inner_margin(10.0)
+                .stroke(egui::Stroke::new(1.0, GOLD_DIM)),
+        )
+        .show(ctx, |ui| {
+            apply_theme(ui);
+            match &mut dialog {
+                ActiveDialog::Wall(p) => wall_dialog(ui, p, objects, selected, &mut apply),
+                ActiveDialog::Opening(p) => opening_dialog(ui, p, objects, selected, &mut apply),
+                ActiveDialog::Column(p) => column_dialog(ui, p, objects, selected, &mut apply),
+                ActiveDialog::Stair(p) => stair_dialog(ui, p, &mut apply),
+            }
         });
+    let rect = window.map(|w| w.response.rect);
+    if apply {
+        let result = match selected {
+            Some(i) if i < objects.len() => apply_dialog(&dialog, &mut objects[i]),
+            _ => Err("先选择对象（右侧「特性」列表或画布点选）再应用".to_string()),
+        };
+        match result {
+            Ok(msg) => *status = msg,
+            Err(err) => *status = format!("未应用：{err}"),
+        }
+    }
     if open {
         *active = Some(dialog);
+    }
+    rect
+}
+
+/// Apply a dialog's parameters to one decoded TCH object (session memory
+/// only; binary DWG write-back is not implemented). Returns old→new evidence.
+pub fn apply_dialog(dialog: &ActiveDialog, o: &mut TchObject) -> Result<String, String> {
+    match dialog {
+        ActiveDialog::Wall(p) => {
+            if !matches!(o.class.as_str(), "TCH_WALL" | "TCH_CURTAIN_WALL") {
+                return Err(format!("选中对象 {} 不是墙（TCH_WALL / TCH_CURTAIN_WALL）", o.class));
+            }
+            if p.left < 0.0 || p.right < 0.0 {
+                return Err("左宽/右宽不能为负".into());
+            }
+            if p.left + p.right <= 0.0 {
+                return Err("墙宽（左宽 + 右宽）必须大于 0".into());
+            }
+            if p.height <= 0.0 {
+                return Err("墙高必须大于 0".into());
+            }
+            let Some(wall) = o.wall.as_mut() else {
+                return Err("该墙的 blob_raw 未解码，无法应用".into());
+            };
+            let before = (wall.faces, wall.height);
+            wall.faces = [p.left, p.right];
+            wall.height = p.height;
+            o.modified = true;
+            Ok(format!(
+                "已应用（内存）：{} 左侧宽 {:.3}→{:.3}，右侧宽 {:.3}→{:.3}，墙高 {:.0}→{:.0}；材料/用途/防火/底高尚无对应解码字段，未落对象；尚未写回 DWG",
+                o.handle, before.0[0], p.left, before.0[1], p.right, before.1, p.height
+            ))
+        }
+        ActiveDialog::Opening(p) => {
+            if o.class != "TCH_OPENING" {
+                return Err(format!("选中对象 {} 不是门窗（TCH_OPENING）", o.class));
+            }
+            if p.kind > 1 {
+                return Err("电梯门/墙洞尚未映射到 TDbOpening.kind（REA 仅闭合 0=门 / 1=窗）".into());
+            }
+            if p.width <= 0.0 || p.height <= 0.0 {
+                return Err("门宽/门高必须大于 0".into());
+            }
+            if p.count < 1 {
+                return Err("个数必须 ≥ 1".into());
+            }
+            let before_w = field_f64(o, "width");
+            let before_h = field_f64(o, "height");
+            let before_s = field_f64(o, "insert_z");
+            let before_k = field_f64(o, "kind");
+            o.fields.insert("width".into(), Value::from(p.width));
+            o.fields.insert("height".into(), Value::from(p.height));
+            o.fields.insert("insert_z".into(), Value::from(p.sill));
+            o.fields.insert("kind".into(), Value::from(p.kind as f64));
+            if let (Some(x), Some(y)) = (field_f64(o, "insert_x"), field_f64(o, "insert_y")) {
+                o.anchor = Some((x, y));
+            }
+            o.modified = true;
+            Ok(format!(
+                "已应用（内存）：{} {} {:.0}×{:.0}→{:.0}×{:.0}，门槛高 {:.0}→{:.0}，类型 kind {}→{}；距/个数/编号是命令放置参数，不写对象；尚未写回 DWG",
+                o.handle,
+                OPENING_TYPES[p.kind],
+                before_w.unwrap_or(0.0),
+                before_h.unwrap_or(0.0),
+                p.width,
+                p.height,
+                before_s.unwrap_or(0.0),
+                p.sill,
+                before_k.unwrap_or(0.0) as i64,
+                p.kind,
+            ))
+        }
+        ActiveDialog::Column(p) => {
+            if o.class != "TCH_COLUMN" {
+                return Err(format!("选中对象 {} 不是柱（TCH_COLUMN）", o.class));
+            }
+            if p.height <= 0.0 {
+                return Err("柱高必须大于 0".into());
+            }
+            let current_shape = if field_f64(o, "d1d8") == Some(2.0) { 1 } else { 0 };
+            if p.shape != current_shape {
+                return Err("截面形状/横向/纵向尚无直写字段：请保持原截面形状，只改柱高".into());
+            }
+            let before = field_f64(o, "d1d0");
+            o.fields.insert("d1d0".into(), Value::from(p.height));
+            o.modified = true;
+            Ok(format!(
+                "已应用（内存）：{} 柱高 {:.0}→{:.0}（截面形状/横向/纵向/材料只读）；尚未写回 DWG",
+                o.handle,
+                before.unwrap_or(0.0),
+                p.height
+            ))
+        }
+        ActiveDialog::Stair(_) => {
+            Err("双跑楼梯尚未绑定 TCH_* 对象（TDbRectStair 字段未映射到本参数框），参数不落对象".into())
+        }
     }
 }
 
 fn footer(ui: &mut egui::Ui, source: &str, prefill: Option<&str>) {
     ui.separator();
     if let Some(note) = prefill {
-        ui.label(egui::RichText::new(note).small());
+        ui.label(egui::RichText::new(note).small().color(TEXT));
     }
     ui.label(
         egui::RichText::new(format!("REA：{source}"))
             .small()
-            .weak(),
+            .color(TEXT_WEAK),
     );
     ui.label(
-        egui::RichText::new("Palpa 只读：参数框来自 T20V8 对话框反编译/截图；写回未实现")
+        egui::RichText::new("内存编辑：确定写入本会话 TCH 对象并标 ● 已改；尚未写回 DWG")
             .small()
-            .color(egui::Color32::from_rgb(200, 170, 90)),
+            .color(GOLD),
     );
+}
+
+fn primary_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
+    let text = egui::RichText::new(label)
+        .strong()
+        .color(if enabled { INK } else { TEXT_WEAK });
+    let button = egui::Button::new(text).fill(if enabled { GOLD } else { ROW_BG });
+    ui.add_enabled(enabled, button).clicked()
 }
 
 fn preset_column(ui: &mut egui::Ui, title: &str, current: f64, on_pick: &mut dyn FnMut(f64)) {
     ui.vertical(|ui| {
-        ui.small(title);
+        ui.label(egui::RichText::new(title).small().color(TEXT_WEAK));
         for preset in WALL_WIDTH_PRESETS {
             let selected = (current - preset).abs() < 1e-6;
-            if ui
-                .add(egui::Button::new(format!("{preset:.0}")).frame(selected).min_size(egui::vec2(30.0, 16.0)))
-                .clicked()
-            {
+            let text = egui::RichText::new(format!("{preset:.0}")).color(if selected { INK } else { TEXT });
+            let button = egui::Button::new(text)
+                .fill(if selected { GOLD } else { egui::Color32::TRANSPARENT })
+                .min_size(egui::vec2(32.0, 16.0));
+            if ui.add(button).clicked() {
                 on_pick(preset);
             }
         }
     });
 }
 
-fn wall_dialog(ui: &mut egui::Ui, p: &mut WallParams, selected: Option<&TchObject>) {
+fn wall_dialog(
+    ui: &mut egui::Ui,
+    p: &mut WallParams,
+    objects: &[TchObject],
+    selected: Option<usize>,
+    apply: &mut bool,
+) {
+    let sel = selected_object(objects, selected);
     ui.horizontal(|ui| {
         ui.selectable_value(&mut p.tab, 0, "墙体");
         ui.selectable_value(&mut p.tab, 1, "玻璃幕");
     });
     ui.separator();
     if p.tab == 1 {
-        ui.label("玻璃幕（TCH_CURTAIN_WALL）：REA 已解 TDbCurtainWall = TDbWall + 扩展（cw_v/cw_s/6 doubles/3 pointer），参数页尚未映射到本对话框。");
-        footer(ui, "05? 玻璃幕 tab（03-draw-wall-dialog.png）", p.prefill.as_deref());
+        ui.label("玻璃幕（TCH_CURTAIN_WALL）：TDbCurtainWall = TDbWall + 扩展，已解字段：");
+        match sel.filter(|o| o.class == "TCH_CURTAIN_WALL") {
+            Some(o) => {
+                egui::Grid::new("curtain_fields")
+                    .num_columns(2)
+                    .spacing([10.0, 4.0])
+                    .show(ui, |ui| {
+                        for key in ["cw_v", "cw_s", "cw_450", "cw_d458", "cw_n3d0", "cw_n410"] {
+                            if let Some(text) = o.field_text(key) {
+                                row(ui, key, &text);
+                            }
+                        }
+                        if let Some(w) = &o.wall {
+                            row(ui, "左侧宽/右侧宽", &format!("{:.0} / {:.0}", w.faces[0], w.faces[1]));
+                            row(ui, "墙高", &format!("{:.0}", w.height));
+                        }
+                    });
+            }
+            None => {
+                ui.label(
+                    egui::RichText::new("选中对象不是 TCH_CURTAIN_WALL；玻璃幕参数页尚无编辑项。")
+                        .color(TEXT_WEAK),
+                );
+            }
+        }
+        footer(ui, "03-draw-wall-dialog.png 玻璃幕页签 + TDbCurtainWall 字段", p.prefill.as_deref());
         return;
     }
+
     let mut left = p.left;
     let mut right = p.right;
     ui.horizontal_top(|ui| {
@@ -637,23 +929,33 @@ fn wall_dialog(ui: &mut egui::Ui, p: &mut WallParams, selected: Option<&TchObjec
     });
     p.left = left;
     p.right = right;
-    if ui
-        .add_enabled(
-            selected.is_some_and(|o| matches!(o.class.as_str(), "TCH_WALL" | "TCH_CURTAIN_WALL")),
-            egui::Button::new("从选中墙取值"),
-        )
-        .clicked()
-    {
-        p.set_from(selected);
-    }
+    let is_wall = sel.is_some_and(|o| matches!(o.class.as_str(), "TCH_WALL" | "TCH_CURTAIN_WALL"));
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(is_wall, egui::Button::new("从选中墙取值"))
+            .clicked()
+        {
+            p.set_from(sel);
+        }
+        if primary_button(ui, "确定（应用到内存）", is_wall) {
+            *apply = true;
+        }
+    });
     footer(
         ui,
-        "绘制墙体（03-draw-wall-dialog.png）：左宽/右宽/墙高 ↔ TDbWall.faces[0..1]/height",
+        "绘制墙体（03-draw-wall-dialog.png）：左宽/右宽/墙高 ↔ TDbWall.faces[0..1]/height；底高/材料/用途/防火无对应解码字段",
         p.prefill.as_deref(),
     );
 }
 
-fn opening_dialog(ui: &mut egui::Ui, p: &mut OpeningParams, selected: Option<&TchObject>) {
+fn opening_dialog(
+    ui: &mut egui::Ui,
+    p: &mut OpeningParams,
+    objects: &[TchObject],
+    selected: Option<usize>,
+    apply: &mut bool,
+) {
+    let sel = selected_object(objects, selected);
     egui::Grid::new("opening_grid")
         .num_columns(4)
         .spacing([8.0, 6.0])
@@ -685,36 +987,131 @@ fn opening_dialog(ui: &mut egui::Ui, p: &mut OpeningParams, selected: Option<&Tc
             ui.label("个数");
             ui.add(egui::DragValue::new(&mut p.count).speed(1).range(1..=99));
             ui.horizontal(|ui| {
-                ui.add_enabled(false, egui::Button::new("查表"));
-                ui.add_enabled(false, egui::Button::new("收藏"));
+                if ui.selectable_label(p.show_table, "查表").clicked() {
+                    p.show_table = !p.show_table;
+                }
+                if ui.button("收藏").clicked() {
+                    let entry = (p.kind.min(1), p.width, p.height, p.sill);
+                    if !p.favorites.contains(&entry) {
+                        p.favorites.push(entry);
+                    }
+                }
             });
             ui.end_row();
         });
-    if ui
-        .add_enabled(
-            selected.is_some_and(|o| o.class == "TCH_OPENING"),
-            egui::Button::new("从选中门窗取值"),
-        )
-        .clicked()
-    {
-        p.set_from(selected);
+
+    if p.show_table {
+        // 查表: the opening sizes present in the loaded drawing + session favorites.
+        let mut entries: Vec<(usize, f64, f64, f64)> = objects
+            .iter()
+            .filter(|o| o.class == "TCH_OPENING")
+            .filter_map(|o| {
+                Some((
+                    if field_f64(o, "kind") == Some(1.0) { 1 } else { 0 },
+                    field_f64(o, "width")?,
+                    field_f64(o, "height")?,
+                    field_f64(o, "insert_z").unwrap_or(0.0),
+                ))
+            })
+            .collect();
+        entries.extend(p.favorites.iter().copied());
+        entries.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+                .then(a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal))
+        });
+        entries.dedup();
+        ui.separator();
+        ui.label(
+            egui::RichText::new(format!(
+                "查表：图纸中的门窗 + 本会话收藏（{} 项，点击填入）",
+                entries.len()
+            ))
+            .small()
+            .color(TEXT_WEAK),
+        );
+        egui::ScrollArea::vertical()
+            .id_salt("opening_table")
+            .max_height(110.0)
+            .show(ui, |ui| {
+                for (kind, width, height, sill) in entries {
+                    let label = format!(
+                        "{}  {width:.0}×{height:.0}  门槛 {sill:.0}",
+                        OPENING_TYPES[kind.min(OPENING_TYPES.len() - 1)]
+                    );
+                    if ui.selectable_label(false, label).clicked() {
+                        p.kind = kind.min(1);
+                        p.width = width;
+                        p.height = height;
+                        p.sill = sill;
+                    }
+                }
+            });
     }
+
+    let is_opening = sel.is_some_and(|o| o.class == "TCH_OPENING");
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(is_opening, egui::Button::new("从选中门窗取值"))
+            .clicked()
+        {
+            p.set_from(sel);
+        }
+        if primary_button(ui, "确定（应用到内存）", is_opening) {
+            *apply = true;
+        }
+    });
     footer(
         ui,
-        "插入门窗 TOpening（04-opening-dialog.png）：编号/类型/门宽/门高/门槛高/距/个数 ↔ TDbOpening width/height/insert_z/kind + TEntityFields 门窗用途",
+        "插入门窗 TOpening（04-opening-dialog.png）：编号/类型/门宽/门高/门槛高/距/个数 ↔ TDbOpening width/height/insert_z/kind；距/个数不落对象",
         p.prefill.as_deref(),
     );
 }
 
-fn column_dialog(ui: &mut egui::Ui, p: &mut ColumnParams, selected: Option<&TchObject>) {
+fn column_dialog(
+    ui: &mut egui::Ui,
+    p: &mut ColumnParams,
+    objects: &[TchObject],
+    selected: Option<usize>,
+    apply: &mut bool,
+) {
+    let sel = selected_object(objects, selected);
     ui.horizontal(|ui| {
         ui.selectable_value(&mut p.tab, 0, "标准柱");
         ui.selectable_value(&mut p.tab, 1, "异形柱");
     });
     ui.separator();
     if p.tab == 1 {
-        ui.label("异形柱（TPolyColu）：REA 截图（05-column-dialog.png）有该页签，参数页尚未映射。");
-        footer(ui, "标准柱（05-column-dialog.png）", p.prefill.as_deref());
+        match sel.filter(|o| o.class == "TCH_COLUMN") {
+            Some(o) => {
+                egui::Grid::new("poly_column_fields")
+                    .num_columns(2)
+                    .spacing([10.0, 4.0])
+                    .show(ui, |ui| {
+                        for key in ["n_outline", "d1d8", "d1d0", "insert_x", "insert_y"] {
+                            if let Some(text) = o.field_text(key) {
+                                row(ui, key, &text);
+                            }
+                        }
+                        row(
+                            ui,
+                            "轮廓顶点",
+                            if field_f64(o, "d1d8") == Some(2.0) {
+                                "圆形（2 点）"
+                            } else {
+                                "多边形（o6_*/o12_* 顶点字段已解码）"
+                            },
+                        );
+                    });
+            }
+            None => {
+                ui.label(
+                    egui::RichText::new("选中对象不是 TCH_COLUMN；异形柱（TPolyColu）参数页尚无编辑项。")
+                        .color(TEXT_WEAK),
+                );
+            }
+        }
+        footer(ui, "05-column-dialog.png 异形柱页签 + TDbColumn outline", p.prefill.as_deref());
         return;
     }
     ui.horizontal(|ui| {
@@ -747,23 +1144,26 @@ fn column_dialog(ui: &mut egui::Ui, p: &mut ColumnParams, selected: Option<&TchO
                 });
             ui.end_row();
         });
-    if ui
-        .add_enabled(
-            selected.is_some_and(|o| o.class == "TCH_COLUMN"),
-            egui::Button::new("从选中柱取值"),
-        )
-        .clicked()
-    {
-        p.set_from(selected);
-    }
+    let is_column = sel.is_some_and(|o| o.class == "TCH_COLUMN");
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(is_column, egui::Button::new("从选中柱取值"))
+            .clicked()
+        {
+            p.set_from(sel);
+        }
+        if primary_button(ui, "确定（应用到内存）", is_column) {
+            *apply = true;
+        }
+    });
     footer(
         ui,
-        "标准柱（05-column-dialog.png）：横向/纵向/柱高 3000/材料 钢筋砼/转角 0 ↔ TDbColumn d1d0/d1d8/outline",
+        "标准柱（05-column-dialog.png）：横向/纵向/柱高 3000/材料 钢筋砼/转角 0 ↔ TDbColumn d1d0/d1d8/outline；只直写柱高",
         p.prefill.as_deref(),
     );
 }
 
-fn stair_dialog(ui: &mut egui::Ui, p: &mut StairParams) {
+fn stair_dialog(ui: &mut egui::Ui, p: &mut StairParams, apply: &mut bool) {
     egui::Grid::new("stair_grid")
         .num_columns(4)
         .spacing([8.0, 6.0])
@@ -806,6 +1206,17 @@ fn stair_dialog(ui: &mut egui::Ui, p: &mut StairParams) {
             ui.radio_value(&mut p.up, i, *pos);
         }
     });
+    ui.horizontal(|ui| {
+        let enabled = false;
+        if primary_button(ui, "确定（未绑定对象）", enabled) {
+            *apply = true;
+        }
+        ui.label(
+            egui::RichText::new("TDbRectStair 字段尚未映射到本参数框")
+                .small()
+                .color(TEXT_WEAK),
+        );
+    });
     footer(
         ui,
         "双跑楼梯 TRStair（05-stair-dialog.png）：楼梯高度 3000/踏步总数 20/一跑 10/二跑 10/踏步高 150/踏步宽 270/梯间宽 2560/梯段宽 1230/井宽 100",
@@ -832,6 +1243,7 @@ mod tests {
             fields: map,
             anchor: None,
             wall: None,
+            modified: false,
         }
     }
 
@@ -866,19 +1278,122 @@ mod tests {
     }
 
     #[test]
-    fn implemented_commands_map_to_their_rea_dialogs() {
+    fn wired_commands_map_to_their_rea_dialogs_and_object_tools() {
         assert_eq!(implemented("TgWall"), Some(DialogKind::Wall));
+        assert_eq!(implemented("TChHeight"), Some(DialogKind::Wall));
+        assert_eq!(implemented("TWallThick"), Some(DialogKind::Wall));
         assert_eq!(implemented("TOpening"), Some(DialogKind::Opening));
+        assert_eq!(implemented("TEWPara"), Some(DialogKind::Opening));
         assert_eq!(implemented("TGColumn"), Some(DialogKind::Column));
         assert_eq!(implemented("TRStair"), Some(DialogKind::Stair));
+        assert_eq!(wired("TObjinfo"), Some(WiredCommand::ObjectInfo));
+        assert_eq!(wired("TObjEdit"), Some(WiredCommand::ObjectEdit));
         assert_eq!(implemented("TRectAxis"), None);
+        assert_eq!(wired("TRectAxis"), None);
         let cats = catalog();
-        let wired: usize = cats
+        let count: usize = cats
             .iter()
             .flat_map(|c| c.commands.iter())
-            .filter(|c| implemented(&c.command).is_some())
+            .filter(|c| wired(&c.command).is_some())
             .count();
-        assert_eq!(wired, 4);
+        assert_eq!(count, 9, "9 条命令接入：7 条参数框别名 + 对象查询/对象编辑");
+    }
+
+    #[test]
+    fn command_line_resolves_aliases_and_chinese_labels_case_insensitively() {
+        assert_eq!(resolve_command("TgWall").unwrap().command, "TgWall");
+        assert_eq!(resolve_command("tgwall").unwrap().command, "TgWall");
+        assert_eq!(resolve_command("TOpening").unwrap().label, "门窗");
+        assert_eq!(resolve_command("绘制墙体").unwrap().command, "TgWall");
+        assert_eq!(resolve_command(" 改高度 ").unwrap().command, "TChHeight");
+        assert!(resolve_command("PLINE").is_none(), "CAD command falls through to CadApp");
+        assert!(resolve_command("").is_none());
+    }
+
+    #[test]
+    fn canvas_pick_prefers_the_wall_segment_and_uses_tolerance() {
+        let mut wall = object("TCH_WALL", &[]);
+        wall.wall = Some(palpa_dwg::wallgeom::WallGeom {
+            start: [0.0, 0.0, 0.0],
+            end: [6000.0, 0.0, 0.0],
+            height: 3000.0,
+            faces: [100.0, 100.0],
+            flags: 0,
+        });
+        let mut opening = object("TCH_OPENING", &[("insert_x", 3000.0), ("insert_y", 400.0)]);
+        opening.handle = "0x2B".into();
+        opening.anchor = Some((3000.0, 400.0));
+        let objects = vec![wall, opening];
+        // Near the wall axis, away from the opening anchor → wall wins.
+        assert_eq!(pick_object(&objects, 1000.0, 80.0, 200.0), Some(0));
+        // Near the opening anchor → opening wins.
+        assert_eq!(pick_object(&objects, 3020.0, 420.0, 200.0), Some(1));
+        // Outside tolerance → nothing.
+        assert_eq!(pick_object(&objects, 1000.0, 900.0, 200.0), None);
+    }
+
+    #[test]
+    fn apply_dialog_updates_wall_opening_and_column_in_memory_with_evidence() {
+        let mut wall = object("TCH_WALL", &[]);
+        wall.wall = Some(palpa_dwg::wallgeom::WallGeom {
+            start: [0.0, 0.0, 0.0],
+            end: [3000.0, 0.0, 0.0],
+            height: 3000.0,
+            faces: [0.0, 100.0],
+            flags: 0,
+        });
+        let mut p = WallParams::from_selection(Some(&wall));
+        p.left = 50.0;
+        p.right = 200.0;
+        p.height = 3600.0;
+        let msg = apply_dialog(&ActiveDialog::Wall(p), &mut wall).unwrap();
+        assert!(msg.contains("左侧宽 0.000→50.000") && msg.contains("尚未写回 DWG"), "{msg}");
+        assert!(wall.modified);
+        let w = wall.wall.as_ref().unwrap();
+        assert_eq!((w.faces, w.height), ([50.0, 200.0], 3600.0));
+        // Invalid wall (both faces zero) is refused and leaves the object untouched.
+        let mut bad = WallParams::default();
+        bad.left = 0.0;
+        bad.right = 0.0;
+        let err = apply_dialog(&ActiveDialog::Wall(bad), &mut wall).unwrap_err();
+        assert!(err.contains("墙宽"), "{err}");
+
+        let mut opening = object(
+            "TCH_OPENING",
+            &[("kind", 0.0), ("width", 900.0), ("height", 2100.0), ("insert_z", 0.0), ("insert_x", 100.0), ("insert_y", 200.0)],
+        );
+        let mut op = OpeningParams::from_selection(Some(&opening));
+        op.width = 1000.0;
+        op.height = 2200.0;
+        op.sill = 50.0;
+        apply_dialog(&ActiveDialog::Opening(op), &mut opening).unwrap();
+        assert!(opening.modified);
+        assert_eq!(field_f64(&opening, "width"), Some(1000.0));
+        assert_eq!(field_f64(&opening, "height"), Some(2200.0));
+        assert_eq!(field_f64(&opening, "insert_z"), Some(50.0));
+        // kind 0=普通门 only; 电梯门/墙洞 refused until mapped.
+        let mut elevator = OpeningParams::default();
+        elevator.kind = 2;
+        let err = apply_dialog(&ActiveDialog::Opening(elevator), &mut opening).unwrap_err();
+        assert!(err.contains("电梯门"), "{err}");
+        // Opening dialog refuses a wall object (no type confusion).
+        let err = apply_dialog(&ActiveDialog::Opening(OpeningParams::default()), &mut wall).unwrap_err();
+        assert!(err.contains("不是门窗"), "{err}");
+
+        let mut column = object("TCH_COLUMN", &[("d1d0", 3000.0), ("d1d8", 0.0), ("n_outline", 6.0)]);
+        let mut cp = ColumnParams::from_selection(Some(&column));
+        cp.height = 4200.0;
+        apply_dialog(&ActiveDialog::Column(cp), &mut column).unwrap();
+        assert_eq!(field_f64(&column, "d1d0"), Some(4200.0));
+        assert!(column.modified);
+        // Changing the section shape is refused (no writable outline fields yet).
+        let mut wrong = ColumnParams::from_selection(Some(&column));
+        wrong.shape = 1;
+        let err = apply_dialog(&ActiveDialog::Column(wrong), &mut column).unwrap_err();
+        assert!(err.contains("截面形状"), "{err}");
+        // Stair has no bound TCH object yet.
+        let err = apply_dialog(&ActiveDialog::Stair(StairParams::default()), &mut column).unwrap_err();
+        assert!(err.contains("双跑楼梯"), "{err}");
     }
 
     #[test]

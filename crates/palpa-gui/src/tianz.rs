@@ -21,6 +21,9 @@ pub struct TchObject {
     /// Placement point in model space: the decoded insert, else a wall's midpoint.
     pub anchor: Option<(f64, f64)>,
     pub wall: Option<palpa_dwg::wallgeom::WallGeom>,
+    /// Edited in this GUI session through a parameter dialog (memory only;
+    /// not written back to the DWG).
+    pub modified: bool,
 }
 
 impl TchObject {
@@ -139,6 +142,7 @@ pub fn load(path: &Path) -> Result<Vec<TchObject>, String> {
             fields,
             anchor,
             wall,
+            modified: false,
         });
     }
     out.sort_by(|a, b| a.class.cmp(&b.class).then(a.handle.cmp(&b.handle)));
