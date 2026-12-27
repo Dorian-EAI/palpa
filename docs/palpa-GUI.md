@@ -132,7 +132,7 @@ python3 tools/arx/winres.py strings out/arx/sys24x64/tch_kerncmd.arx --json out/
 
 ## 七、Palpa GUI 交互层（按 REA 落地，2026-12-27）
 
-`palpa-gui` 不再展示 CADCraft 的通用 Drafting/Modeling 工具面板与原始字段表，改为按上面的 REA 还原天正交互：
+`palpa-gui` 外层按下面的 REA 提供天正交互（左侧 21 分类面板、右侧「特性」面板、底部 `命令:` 栏），内层保留完整的 CADCraft 原生界面（工具栏、文件页签、工具集、图层/特性面板、ViewCube、CADCraft 命令行与状态栏）：
 
 | 天正 REA（证据） | palpa-gui 中的实现 |
 |---|---|
@@ -151,10 +151,17 @@ python3 tools/arx/winres.py strings out/arx/sys24x64/tch_kerncmd.arx --json out/
 - **黄色主题**：`#F2C14E`（logo 背景黄）作为主色：标题/选中项/主按钮/命令提示用黄，深色纸面换暖灰（`PANEL_BG #24211C`），输入框 `#181612`，选中填充黄底深字（`INK`）；面板、对话框、命令历史同一套 `apply_theme`。
 - **参数框可应用（内存）**：`确定（应用到内存）` 把参数写入选中的 `TCH_*` 对象并标 `● 已改（内存）`，状态栏给出 旧→新 证据（例：`左侧宽 0.000→50.000，右侧宽 100.000→200.000，墙高 3000→3600`）。可写字段：`TCH_WALL` 左/右宽、墙高（`faces`/`height`）；`TCH_OPENING` 门宽/门窗宽、高、门槛高、类型 `kind`（仅 0 门/1 窗）；`TCH_COLUMN` 柱高（`d1d0`，截面形状须保持原样）。其余字段（墙的材料/用途/防火/底高、门窗距/个数/编号、柱截面尺寸、双跑楼梯参数）只显示不回写，应用时会明确拒绝或说明。**二进制 DWG 写回仍未实现**——改动只在本次会话内存与面板/画布标注里生效。
 - **命令行**：底部 `命令:` 输入框接受全部 428 条天正命令的中文名或别名（大小写不敏感，如 `TgWall`/`tgwall`/`绘制墙体`/`改高度`/`对象查询`），其余转发给 CADCraft 命令行（如 `PLINE`、`ZOOM`）；`历史 F2` 或 F2 键打开命令历史窗口；Esc 关闭参数框。
-- **画布点选**：画布点选靠近墙轴线段或门窗/柱/文字插入点的 `TCH_*` 对象（容差 14 px 换算到图纸单位），选中的墙画金色轴线 + 端点圆圈，其余画金色锚点圆与类型/句柄标注；对话框打开时点击对话框内不会误选。
+- **画布点选**：画布点选靠近墙轴线段或门窗/柱/文字插入点的 `TCH_*` 对象（容差 14 px 换算到图纸单位），选中的墙画蓝色（二版曾为金色，三版起改蓝）轴线 + 端点圆圈，其余画锚点圆与类型/句柄标注；对话框打开时点击对话框内不会误选。
 - **已接入 9 条**（`▌` 高亮）：`TgWall` 绘制墙体、`TChHeight` 改高度、`TWallThick` 改墙厚 → 墙体参数框；`TOpening` 门窗、`TEWPara` 门窗参数 → 门窗参数框；`TGColumn` 标准柱 → 柱参数框；`TRStair` 双跑楼梯；`TObjinfo` 对象查询；`TObjEdit` 对象编辑（按选中对象类开对应参数框）。
 - **对话框内功能**：门窗 `查表` 列出当前图纸中出现的门窗规格（宽×高/门槛高）+ 本会话 `收藏`，点击填入；墙体 `玻璃幕` 页显示选中幕墙的 `cw_*` 解码字段；柱 `异形柱` 页显示选中柱的 `n_outline`/`d1d8`/`d1d0`/插入点与轮廓摘要；`双跑楼梯` 参数字段完整但未绑定 `TCH_*` 对象（确定按钮禁用并注明）。
 
 边界（诚实标注）：其余 419 条命令只登记未执行（面板点击/命令行都会提示「已登记于 REA 命令表，Palpa 未接入执行」）；命令分类按 `tchcmd.txt` 顺序 + 截图 02 的 21 项对齐，尚未逐条在 Windows 面板核对分组归属；编辑不写回 DWG，也不改变会话之外的磁盘文件。
 
 复现/截图开关：`PALPA_GUI_SELECT=TCH_WALL PALPA_GUI_DIALOG=wall|opening|column|stair palpa-gui x.dwg` 启动即选中该类的首个对象并打开对应参数框（`wall`/`opening`/`column` 会带入对象值）。单元测试：`cargo test -p palpa-gui`（8 项：命令表 21 类 428 条、9 条接入映射、命令行解析、画布点选、对话框默认值、特性字段映射、内存应用与拒绝规则）。
+
+### 三版（2026-12-27 深夜）：恢复紫色 UI 元素，黄色改蓝色
+
+- **恢复 CADCraft 原生界面元素**：撤销二版之后的「只画 `canvas::show`、关闭全部 `show_*` 开关、金色描边盖住紫色边框」做法，改回 `self.editor.ui(ui)`，并保留 `UiState` 默认全开的 `show_toolsets / show_palettes / show_toolbar / show_file_tabs / show_status_bar / show_command_line / show_viewcube`。CADCraft 的 Aphrody 紫/藕紫配色不做删改。
+- **布局嵌套**：先在外层 `ui` 画天正左栏（`palpa_tianz_tools`，可调宽，默认 236）、右栏「特性」（默认 318）、底部 `命令:` 栏，再调 `self.editor.ui(ui)`。egui 0.36 的 `Panel`/`CentralPanel` 都按 `ui.available_rect_before_wrap()` 排布，因此天正三栏在最外圈，CADCraft 的顶栏/页签/状态栏/停靠面板/画布依次排在剩余区域，互不遮挡。窗口默认最大化打开（`with_maximized(true)`，默认尺寸 1680×1000）。
+- **蓝色主题**：天正自有面板、对话框、命令历史、选中高亮统一用 `BLUE = #4DA6FF`、`BLUE_DIM = #2B5C94`，配冷蓝灰底（`PANEL_BG #161C26`、`DIALOG_BG #1C2432`、`INPUT_BG #0E131C`）与深墨蓝字 `INK #0A1628`；`apply_theme` 只作用于各面板/窗口自己的 `Ui` 子作用域，不污染 CADCraft 全局主题。
+- **截图证据**：`out/gui-rea/06-blue-theme-chrome-restored-wall-dialog.png`（蓝色墙体参数框 + 恢复的紫色 CADCraft 面板）、`out/gui-rea/07-blue-theme-chrome-restored-overview.png`（总览 + 画布蓝色选中标注）。已同步重打包 `dist/Palpa-macOS-arm64/Palpa.app` 与 zip。

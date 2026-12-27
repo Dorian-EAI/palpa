@@ -7,7 +7,7 @@
 //!   `墙高` …) read from the decoded `TCH_*` objects;
 //! - bottom: 命令 line — accepts Tianzheng aliases / Chinese labels (TgWall,
 //!   TOpening, 绘制墙体 …) and forwards anything else to CADCraft's command line;
-//! - canvas: click a wall / opening / column / text to select it (gold marker).
+//! - canvas: click a wall / opening / column / text to select it (blue marker).
 //!
 //! Editing: parameter windows can apply values to the selected TCH object in
 //! this session (memory); binary DWG write-back is not implemented yet.
@@ -18,7 +18,7 @@ mod tianz_ui;
 use cadcraft_engine::Session;
 use cadcraft_ui_egui::{CadApp, Services};
 use eframe::egui;
-use tianz_ui::{GOLD, GOLD_DIM, INK, PANEL_BG, TEXT, TEXT_WEAK};
+use tianz_ui::{BLUE, BLUE_DIM, INK, PANEL_BG, TEXT, TEXT_WEAK};
 
 struct PalpaWindow {
     editor: CadApp,
@@ -39,8 +39,8 @@ struct PalpaWindow {
 
 impl eframe::App for PalpaWindow {
     /// Forward CADCraft's per-frame logic (close requests, fonts, theme,
-    /// shortcuts, dropped files) — layout is ours, so `ui` does not run
-    /// `editor.ui` (which would also draw CADCraft's Aphrody-purple chrome).
+    /// shortcuts, dropped files); `ui` draws our Tianzheng outer panels plus
+    /// the full CADCraft chrome inside them.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.editor.logic(ctx);
     }
@@ -48,7 +48,7 @@ impl eframe::App for PalpaWindow {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         // CadApp re-installs its own font set on its first frame; on the next
-        // frame we put a CJK-capable font in front so both the Chinese CADCraft
+        // frame we add a CJK-capable fallback so both the Chinese CADCraft
         // chrome and the Tianzheng panels render Chinese instead of tofu.
         if self.frames == 1 {
             install_cjk_fonts(&ctx);
@@ -62,25 +62,15 @@ impl eframe::App for PalpaWindow {
             self.dialog = None;
         }
 
+        // Outer strips claimed first shrink `ui.available_rect_before_wrap()`
+        // for CADCraft's own top/bottom panels and CentralPanel, so nothing overlaps.
         self.left_panel(ui);
         self.right_panel(ui);
         self.command_bar(ui);
-        // Only the canvas: CADCraft's chrome (menus, tabs, status bar, dynamic
-        // input) paints with Aphrody-purple tokens and is not used here.
-        let lang = self.editor.language();
-        cadcraft_ui_egui::i18n::with_language(lang, || {
-            cadcraft_ui_egui::canvas::show(&mut self.editor, ui);
-        });
-        // `canvas::show` strokes the active model tile with `Tokens::accent`
-        // (Aphrody purple); paint a gold outer frame over it.
-        if let Some(rect) = self.editor.canvas.xf.map(|xf| xf.rect) {
-            ui.painter().rect_stroke(
-                rect,
-                0.0,
-                egui::Stroke::new(3.0, GOLD),
-                egui::StrokeKind::Outside,
-            );
-        }
+        // Full CADCraft chrome restored (title/toolbar, file tabs, status bar,
+        // docked palettes, canvas, ViewCube, command-line overlay) with its
+        // native purple/Aphrody tokens untouched.
+        self.editor.ui(ui);
 
         self.canvas_click(&ctx);
         self.draw_overlay(ui);
@@ -207,8 +197,8 @@ impl PalpaWindow {
             .filter(|cmd| tianz_ui::wired(&cmd.command).is_some())
             .count();
         egui::Panel::left("palpa_tianz_tools")
-            .resizable(false)
-            .exact_size(236.0)
+            .resizable(true)
+            .default_size(236.0)
             .frame(
                 egui::Frame::NONE
                     .fill(PANEL_BG)
@@ -217,7 +207,7 @@ impl PalpaWindow {
             .show(ui, |ui| {
                 tianz_ui::apply_theme(ui);
                 ui.horizontal(|ui| {
-                    ui.heading(egui::RichText::new("天正建筑").size(16.0).color(GOLD));
+                    ui.heading(egui::RichText::new("天正建筑").size(16.0).color(BLUE));
                     ui.label(egui::RichText::new("T20V8 · REA").small().color(TEXT_WEAK));
                 });
                 ui.label(
@@ -242,7 +232,7 @@ impl PalpaWindow {
                             let resp = ui.add(
                                 egui::Button::new(
                                     egui::RichText::new(head)
-                                        .color(if open { GOLD } else { TEXT })
+                                        .color(if open { BLUE } else { TEXT })
                                         .strong(),
                                 )
                                 .frame(false),
@@ -256,7 +246,7 @@ impl PalpaWindow {
                                         let wired = tianz_ui::wired(&cmd.command).is_some();
                                         let text = if wired {
                                             egui::RichText::new(format!("▌ {}", cmd.label))
-                                                .color(GOLD)
+                                                .color(BLUE)
                                                 .strong()
                                         } else {
                                             egui::RichText::new(format!("   {}", cmd.label))
@@ -280,7 +270,7 @@ impl PalpaWindow {
                     });
                 ui.separator();
                 ui.add(
-                    egui::Label::new(egui::RichText::new(&self.status).small().color(GOLD)).wrap(),
+                    egui::Label::new(egui::RichText::new(&self.status).small().color(BLUE)).wrap(),
                 );
             });
 
@@ -317,7 +307,7 @@ impl PalpaWindow {
             .show(ui, |ui| {
                 tianz_ui::apply_theme(ui);
                 ui.horizontal(|ui| {
-                    ui.heading(egui::RichText::new("特性").size(16.0).color(GOLD));
+                    ui.heading(egui::RichText::new("特性").size(16.0).color(BLUE));
                     ui.label(egui::RichText::new("天正对象").small().color(TEXT_WEAK));
                     ui.strong(
                         egui::RichText::new(format!("{} · {verified} verified", objects.len()))
@@ -350,7 +340,7 @@ impl PalpaWindow {
                                 egui::Button::new(
                                     egui::RichText::new(label).color(INK).strong(),
                                 )
-                                .fill(GOLD)
+                                .fill(BLUE)
                                 .stroke(egui::Stroke::NONE)
                             } else {
                                 egui::Button::new(egui::RichText::new(label).color(TEXT))
@@ -393,10 +383,10 @@ impl PalpaWindow {
                     ui.heading(
                         egui::RichText::new(tianz_ui::type_label(o))
                             .size(19.0)
-                            .color(GOLD),
+                            .color(BLUE),
                     );
                     if o.modified {
-                        ui.label(egui::RichText::new("● 已改（内存）").small().color(GOLD));
+                        ui.label(egui::RichText::new("● 已改（内存）").small().color(BLUE));
                     }
                 });
                 ui.label(
@@ -429,7 +419,7 @@ impl PalpaWindow {
                     .show(ui, |ui| {
                         for (group, rows) in tianz_ui::property_groups(o) {
                             egui::CollapsingHeader::new(
-                                egui::RichText::new(group).color(GOLD).strong(),
+                                egui::RichText::new(group).color(BLUE).strong(),
                             )
                             .default_open(true)
                             .show(ui, |ui| {
@@ -487,7 +477,7 @@ impl PalpaWindow {
                 .show(ui, |ui| {
                     tianz_ui::apply_theme(ui);
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("命令:").color(GOLD).strong());
+                        ui.label(egui::RichText::new("命令:").color(BLUE).strong());
                         let resp = ui.add(
                             egui::TextEdit::singleline(command_input)
                                 .desired_width(300.0)
@@ -507,7 +497,7 @@ impl PalpaWindow {
                         ui.separator();
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(status.as_str()).small().color(GOLD),
+                                egui::RichText::new(status.as_str()).small().color(BLUE),
                             )
                             .truncate(),
                         );
@@ -554,7 +544,7 @@ impl PalpaWindow {
         }
     }
 
-    /// Gold highlight for the selected object on the canvas.
+    /// Blue highlight for the selected object on the canvas.
     fn draw_overlay(&self, ui: &egui::Ui) {
         let Some(xf) = self.editor.canvas.xf else {
             return;
@@ -569,14 +559,14 @@ impl PalpaWindow {
         if let Some(w) = &o.wall {
             let a = to_screen(w.start[0], w.start[1]);
             let b = to_screen(w.end[0], w.end[1]);
-            painter.line_segment([a, b], egui::Stroke::new(3.0, GOLD));
-            painter.circle_stroke(a, 5.0, egui::Stroke::new(2.0, GOLD));
-            painter.circle_stroke(b, 5.0, egui::Stroke::new(2.0, GOLD));
+            painter.line_segment([a, b], egui::Stroke::new(3.0, BLUE));
+            painter.circle_stroke(a, 5.0, egui::Stroke::new(2.0, BLUE));
+            painter.circle_stroke(b, 5.0, egui::Stroke::new(2.0, BLUE));
         }
         if let Some((x, y)) = o.anchor {
             let p = to_screen(x, y);
-            painter.circle_stroke(p, 8.0, egui::Stroke::new(2.0, GOLD));
-            painter.circle_filled(p, 2.5, GOLD);
+            painter.circle_stroke(p, 8.0, egui::Stroke::new(2.0, BLUE));
+            painter.circle_filled(p, 2.5, BLUE);
             let label = format!(
                 "{}{} {}",
                 if o.modified { "● " } else { "" },
@@ -588,7 +578,7 @@ impl PalpaWindow {
                 egui::Align2::LEFT_BOTTOM,
                 label,
                 egui::FontId::proportional(12.0),
-                GOLD,
+                BLUE,
             );
         }
     }
@@ -606,7 +596,7 @@ impl PalpaWindow {
                 egui::Frame::NONE
                     .fill(tianz_ui::DIALOG_BG)
                     .inner_margin(10.0)
-                    .stroke(egui::Stroke::new(1.0, GOLD_DIM)),
+                    .stroke(egui::Stroke::new(1.0, BLUE_DIM)),
             )
             .show(ctx, |ui| {
                 tianz_ui::apply_theme(ui);
@@ -696,16 +686,9 @@ fn main() -> eframe::Result<()> {
             pick_save: None,
         },
     );
-    // The Tianzheng panel replaces CADCraft's generic Drafting/Modeling tool
-    // palette; the canvas and status bar stay (Tianzheng itself lives inside an
-    // AutoCAD-like host; our own bottom bar plays the Tianzheng command line).
-    editor.ui.show_toolsets = false;
-    editor.ui.show_palettes = false;
-    editor.ui.show_toolbar = false;
-    editor.ui.show_command_line = false;
-    editor.ui.show_status_bar = false;
-    editor.ui.show_file_tabs = false;
-    editor.ui.show_viewcube = false;
+    // Keep all CADCraft chrome enabled (UiState defaults: toolsets, palettes,
+    // toolbar, file tabs, status bar, command line, ViewCube all true) alongside
+    // the outer Tianzheng panels.
     // Chinese host UI (like AutoCAD 中文 + 天正): also makes CadApp install a
     // system CJK font for egui, which our Tianzheng panels need as well.
     editor.ui.interface_language = cadcraft_ui_egui::i18n::Preference::Chinese;
@@ -753,8 +736,9 @@ fn main() -> eframe::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1440.0, 900.0])
-            .with_min_inner_size([900.0, 600.0])
+            .with_inner_size([1680.0, 1000.0])
+            .with_maximized(true)
+            .with_min_inner_size([1100.0, 700.0])
             .with_title("Palpa")
             .with_icon(window_icon()),
         ..Default::default()
