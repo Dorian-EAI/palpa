@@ -18,7 +18,7 @@ mod tianz_ui;
 use cadcraft_engine::Session;
 use cadcraft_ui_egui::{CadApp, Services};
 use eframe::egui;
-use tianz_ui::{BLUE, BLUE_DIM, INK, PANEL_BG, TEXT, TEXT_WEAK};
+use tianz_ui::{ACCENT, ACCENT_DIM, INK, PANEL_BG, TEXT, TEXT_WEAK};
 
 struct PalpaWindow {
     editor: CadApp,
@@ -178,7 +178,7 @@ impl PalpaWindow {
         } else {
             let out = self.editor.cmdline(&raw);
             let msg = out.unwrap_or_else(|| {
-                format!("未知命令: {raw}（不是天正命令别名/名称，也不是 CADCraft 命令）")
+                format!("未知命令: {raw}（不是 Palpa 命令别名/名称，也不是 CADCraft 命令）")
             });
             self.push_history(msg.clone());
             self.status = msg;
@@ -207,9 +207,10 @@ impl PalpaWindow {
             .show(ui, |ui| {
                 tianz_ui::apply_theme(ui);
                 ui.horizontal(|ui| {
-                    ui.heading(egui::RichText::new("天正建筑").size(16.0).color(BLUE));
-                    ui.label(egui::RichText::new("T20V8 · REA").small().color(TEXT_WEAK));
+                    ui.heading(egui::RichText::new("Palpa").size(17.0).color(ACCENT).strong());
+                    ui.label(egui::RichText::new("REA").small().color(TEXT_WEAK));
                 });
+                tianz_ui::logo_gradient_bar(ui, ui.available_width());
                 ui.label(
                     egui::RichText::new(format!(
                         "面板 21 类 · 命令 {total} 条 · 已接入 {wired_count}",
@@ -232,7 +233,7 @@ impl PalpaWindow {
                             let resp = ui.add(
                                 egui::Button::new(
                                     egui::RichText::new(head)
-                                        .color(if open { BLUE } else { TEXT })
+                                        .color(if open { ACCENT } else { TEXT })
                                         .strong(),
                                 )
                                 .frame(false),
@@ -246,7 +247,7 @@ impl PalpaWindow {
                                         let wired = tianz_ui::wired(&cmd.command).is_some();
                                         let text = if wired {
                                             egui::RichText::new(format!("▌ {}", cmd.label))
-                                                .color(BLUE)
+                                                .color(ACCENT)
                                                 .strong()
                                         } else {
                                             egui::RichText::new(format!("   {}", cmd.label))
@@ -270,7 +271,7 @@ impl PalpaWindow {
                     });
                 ui.separator();
                 ui.add(
-                    egui::Label::new(egui::RichText::new(&self.status).small().color(BLUE)).wrap(),
+                    egui::Label::new(egui::RichText::new(&self.status).small().color(ACCENT)).wrap(),
                 );
             });
 
@@ -307,8 +308,8 @@ impl PalpaWindow {
             .show(ui, |ui| {
                 tianz_ui::apply_theme(ui);
                 ui.horizontal(|ui| {
-                    ui.heading(egui::RichText::new("特性").size(16.0).color(BLUE));
-                    ui.label(egui::RichText::new("天正对象").small().color(TEXT_WEAK));
+                    ui.heading(egui::RichText::new("特性").size(16.0).color(ACCENT));
+                    ui.label(egui::RichText::new("Palpa 对象").small().color(TEXT_WEAK));
                     ui.strong(
                         egui::RichText::new(format!("{} · {verified} verified", objects.len()))
                             .small()
@@ -340,7 +341,7 @@ impl PalpaWindow {
                                 egui::Button::new(
                                     egui::RichText::new(label).color(INK).strong(),
                                 )
-                                .fill(BLUE)
+                                .fill(ACCENT)
                                 .stroke(egui::Stroke::NONE)
                             } else {
                                 egui::Button::new(egui::RichText::new(label).color(TEXT))
@@ -366,7 +367,7 @@ impl PalpaWindow {
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(
-                                "在列表或画布上点选 TCH_* 对象。属性按 REA 的天正字段名显示：类型（墙/门窗/柱…）与数据（左侧宽、右侧宽、墙高、门宽、门高、门槛高…）。",
+                                "在列表或画布上点选对象。属性按字段名显示：类型（墙/门窗/柱…）与数据（左侧宽、右侧宽、墙高、门宽、门高、门槛高…）。",
                             )
                             .color(TEXT_WEAK),
                         )
@@ -383,10 +384,10 @@ impl PalpaWindow {
                     ui.heading(
                         egui::RichText::new(tianz_ui::type_label(o))
                             .size(19.0)
-                            .color(BLUE),
+                            .color(ACCENT),
                     );
                     if o.modified {
-                        ui.label(egui::RichText::new("● 已改（内存）").small().color(BLUE));
+                        ui.label(egui::RichText::new("● 已改（内存）").small().color(tianz_ui::PURPLE));
                     }
                 });
                 ui.label(
@@ -419,7 +420,7 @@ impl PalpaWindow {
                     .show(ui, |ui| {
                         for (group, rows) in tianz_ui::property_groups(o) {
                             egui::CollapsingHeader::new(
-                                egui::RichText::new(group).color(BLUE).strong(),
+                                egui::RichText::new(group).color(tianz_ui::PURPLE).strong(),
                             )
                             .default_open(true)
                             .show(ui, |ui| {
@@ -477,7 +478,7 @@ impl PalpaWindow {
                 .show(ui, |ui| {
                     tianz_ui::apply_theme(ui);
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("命令:").color(BLUE).strong());
+                        ui.label(egui::RichText::new("命令:").color(ACCENT).strong());
                         let resp = ui.add(
                             egui::TextEdit::singleline(command_input)
                                 .desired_width(300.0)
@@ -497,7 +498,7 @@ impl PalpaWindow {
                         ui.separator();
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(status.as_str()).small().color(BLUE),
+                                egui::RichText::new(status.as_str()).small().color(ACCENT),
                             )
                             .truncate(),
                         );
@@ -559,14 +560,14 @@ impl PalpaWindow {
         if let Some(w) = &o.wall {
             let a = to_screen(w.start[0], w.start[1]);
             let b = to_screen(w.end[0], w.end[1]);
-            painter.line_segment([a, b], egui::Stroke::new(3.0, BLUE));
-            painter.circle_stroke(a, 5.0, egui::Stroke::new(2.0, BLUE));
-            painter.circle_stroke(b, 5.0, egui::Stroke::new(2.0, BLUE));
+            painter.line_segment([a, b], egui::Stroke::new(3.0, ACCENT));
+            painter.circle_stroke(a, 5.0, egui::Stroke::new(2.0, ACCENT));
+            painter.circle_stroke(b, 5.0, egui::Stroke::new(2.0, ACCENT));
         }
         if let Some((x, y)) = o.anchor {
             let p = to_screen(x, y);
-            painter.circle_stroke(p, 8.0, egui::Stroke::new(2.0, BLUE));
-            painter.circle_filled(p, 2.5, BLUE);
+            painter.circle_stroke(p, 8.0, egui::Stroke::new(2.0, ACCENT));
+            painter.circle_filled(p, 2.5, ACCENT);
             let label = format!(
                 "{}{} {}",
                 if o.modified { "● " } else { "" },
@@ -578,7 +579,7 @@ impl PalpaWindow {
                 egui::Align2::LEFT_BOTTOM,
                 label,
                 egui::FontId::proportional(12.0),
-                BLUE,
+                ACCENT,
             );
         }
     }
@@ -596,7 +597,7 @@ impl PalpaWindow {
                 egui::Frame::NONE
                     .fill(tianz_ui::DIALOG_BG)
                     .inner_margin(10.0)
-                    .stroke(egui::Stroke::new(1.0, BLUE_DIM)),
+                    .stroke(egui::Stroke::new(1.0, ACCENT_DIM)),
             )
             .show(ctx, |ui| {
                 tianz_ui::apply_theme(ui);
@@ -726,7 +727,7 @@ fn main() -> eframe::Result<()> {
         filter: String::new(),
         dialog,
         dialog_rect: None,
-        status: "就绪：左侧 428 条天正命令；画布或右侧列表点选对象；底部命令可输入 TgWall/绘制墙体 等，其余转给 CADCraft。"
+        status: "就绪：左侧 428 条 Palpa 命令；画布或右侧列表点选对象；底部命令可输入 TgWall/绘制墙体 等，其余转给 CADCraft。"
             .to_string(),
         command_input: String::new(),
         cmd_history: Vec::new(),

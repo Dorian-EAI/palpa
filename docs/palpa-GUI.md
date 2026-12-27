@@ -165,3 +165,13 @@ python3 tools/arx/winres.py strings out/arx/sys24x64/tch_kerncmd.arx --json out/
 - **布局嵌套**：先在外层 `ui` 画天正左栏（`palpa_tianz_tools`，可调宽，默认 236）、右栏「特性」（默认 318）、底部 `命令:` 栏，再调 `self.editor.ui(ui)`。egui 0.36 的 `Panel`/`CentralPanel` 都按 `ui.available_rect_before_wrap()` 排布，因此天正三栏在最外圈，CADCraft 的顶栏/页签/状态栏/停靠面板/画布依次排在剩余区域，互不遮挡。窗口默认最大化打开（`with_maximized(true)`，默认尺寸 1680×1000）。
 - **蓝色主题**：天正自有面板、对话框、命令历史、选中高亮统一用 `BLUE = #4DA6FF`、`BLUE_DIM = #2B5C94`，配冷蓝灰底（`PANEL_BG #161C26`、`DIALOG_BG #1C2432`、`INPUT_BG #0E131C`）与深墨蓝字 `INK #0A1628`；`apply_theme` 只作用于各面板/窗口自己的 `Ui` 子作用域，不污染 CADCraft 全局主题。
 - **截图证据**：`out/gui-rea/06-blue-theme-chrome-restored-wall-dialog.png`（蓝色墙体参数框 + 恢复的紫色 CADCraft 面板）、`out/gui-rea/07-blue-theme-chrome-restored-overview.png`（总览 + 画布蓝色选中标注）。已同步重打包 `dist/Palpa-macOS-arm64/Palpa.app` 与 zip。
+
+### 四版（2026-12-27 深夜）：去「天正」字样，主题对齐 logo 蓝紫渐变
+
+- **界面去「天正」字样**：所有可见中文文案中的「天正」替换为 `Palpa` 或去掉（左栏标题 `天正建筑` → `Palpa`、副标 `T20V8 · REA` → `REA`、右栏 `天正对象` → `Palpa 对象`、提示语与状态栏同步替换；命令别名如 `TgWall`、类名 `TCH_WALL` 属命令/类型标识，保留）。源码字符串扫描确认无残留。
+- **主题改为 logo 蓝紫坡道**：字标渐变 `#5290DF`（H214°, S69%, L60%）→ `#8352DF`（H261°, S69%, L60%）恒饱和度、色相蓝→紫平滑过渡。之前纯天蓝 `#4DA6FF`（S≈100%）不在该色坡上，与 CADCraft 暖紫面板冲突，弃用：
+  - `ACCENT = #7E83E7`（渐变中点色相 237°、S69%、L 提至 70%，主标题/选中/主按钮/画布高亮，深底对比度 ≥4.8:1）；
+  - `PURPLE = #A27EE7`（紫端 `#8352DF` 同法提亮，用于属性分组标题、`● 已改` 标记）；
+  - `GRAD_START #5290DF` → `GRAD_END #8352DF` 原色渐变条画在左栏 `Palpa` 标题正下方（顶点着色四边形 `logo_gradient_bar`，无纹理依赖）；
+  - 面板底色改低饱和靛紫灰（`PANEL_BG #1B1C29`、`DIALOG_BG #232436`、`INPUT_BG #13141E`），`INK #12132B`（按钮深字对比度 5.45:1）；`apply_theme` 补 `widgets.noninteractive.fg_stroke = TEXT`，修掉 `ui.strong` 继承 CADCraft 暗色导致 `墙宽` 数值发暗的问题。
+- **证据**：`out/gui-rea/08-palpa-brand-indigo-violet-dialog.png`、`out/gui-rea/09-palpa-brand-final.png`。已重打包 `Palpa.app` 与 zip 并推送。

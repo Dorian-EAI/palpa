@@ -23,23 +23,48 @@ use serde_json::Value;
 /// T20V8 天正面板命令表：分类、面板名称、命令别名（REA，见文件头注释）。
 pub const CATALOG: &str = include_str!("../assets/tch_commands.tsv");
 
-// ── Palpa theme: vivid blue (#4DA6FF) on cool slate-blue panels ─────────────
+// ── Palpa theme: logo gradient (#5290DF → #8352DF) on indigo-slate panels ───
+//
+// The wordmark gradient runs from #5290DF (H 214°, S 69%, L 60%) to #8352DF
+// (H 261°, S 69%, L 60%): constant saturation, hue gliding blue → purple.
+// ACCENT sits at the midpoint hue (~237°), same S=69%, L lifted to 70% so text
+// and strokes stay legible on dark panels; PURPLE is the logo's purple stop
+// lifted to the same L=70% for secondary headings and badges.
 
-/// Primary blue accent for Tianzheng panels, dialogs and highlights.
-pub const BLUE: egui::Color32 = egui::Color32::from_rgb(0x4D, 0xA6, 0xFF);
-/// Dimmer blue used for window/dialog borders.
-pub const BLUE_DIM: egui::Color32 = egui::Color32::from_rgb(0x2B, 0x5C, 0x94);
-/// Dark ink used on blue fills.
-pub const INK: egui::Color32 = egui::Color32::from_rgb(10, 22, 40);
-pub const PANEL_BG: egui::Color32 = egui::Color32::from_rgb(22, 28, 38);
-pub const DIALOG_BG: egui::Color32 = egui::Color32::from_rgb(28, 36, 50);
-pub const INPUT_BG: egui::Color32 = egui::Color32::from_rgb(14, 19, 28);
-pub const ROW_BG: egui::Color32 = egui::Color32::from_rgb(32, 42, 58);
-pub const BORDER: egui::Color32 = egui::Color32::from_rgb(56, 78, 110);
-pub const TEXT: egui::Color32 = egui::Color32::from_rgb(226, 234, 244);
-pub const TEXT_WEAK: egui::Color32 = egui::Color32::from_rgb(150, 164, 186);
+/// Logo gradient stops (exact).
+pub const GRAD_START: egui::Color32 = egui::Color32::from_rgb(0x52, 0x90, 0xDF);
+pub const GRAD_END: egui::Color32 = egui::Color32::from_rgb(0x83, 0x52, 0xDF);
+/// Primary accent: midpoint of the logo gradient at dark-mode lightness (#7E83E7).
+pub const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x7E, 0x83, 0xE7);
+/// Secondary accent: logo purple stop at dark-mode lightness (#A27EE7).
+pub const PURPLE: egui::Color32 = egui::Color32::from_rgb(0xA2, 0x7E, 0xE7);
+/// Dimmer indigo used for window/dialog borders.
+pub const ACCENT_DIM: egui::Color32 = egui::Color32::from_rgb(0x4F, 0x54, 0x96);
+/// Dark indigo ink used on ACCENT fills (contrast 5.45:1 on ACCENT).
+pub const INK: egui::Color32 = egui::Color32::from_rgb(18, 19, 43);
+pub const PANEL_BG: egui::Color32 = egui::Color32::from_rgb(27, 28, 41);
+pub const DIALOG_BG: egui::Color32 = egui::Color32::from_rgb(35, 36, 54);
+pub const INPUT_BG: egui::Color32 = egui::Color32::from_rgb(19, 20, 30);
+pub const ROW_BG: egui::Color32 = egui::Color32::from_rgb(43, 45, 66);
+pub const BORDER: egui::Color32 = egui::Color32::from_rgb(74, 78, 120);
+pub const TEXT: egui::Color32 = egui::Color32::from_rgb(232, 232, 244);
+pub const TEXT_WEAK: egui::Color32 = egui::Color32::from_rgb(162, 164, 190);
 
-/// Install the blue-accent theme into one panel / window's Ui (local override;
+/// The wordmark's `#5290DF → #8352DF` gradient drawn as a slim bar under a
+/// heading (vertex-colored quad, no texture needed).
+pub fn logo_gradient_bar(ui: &mut egui::Ui, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 3.0), egui::Sense::hover());
+    let mut mesh = egui::epaint::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), GRAD_START);
+    mesh.colored_vertex(rect.right_top(), GRAD_END);
+    mesh.colored_vertex(rect.left_bottom(), GRAD_START);
+    mesh.colored_vertex(rect.right_bottom(), GRAD_END);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(2, 1, 3);
+    ui.painter().add(egui::epaint::Shape::mesh(mesh));
+}
+
+/// Install the blue-purple theme into one panel / window's Ui (local override;
 /// CADCraft's own chrome keeps its native theme).
 pub fn apply_theme(ui: &mut egui::Ui) {
     let v = ui.visuals_mut();
@@ -48,22 +73,23 @@ pub fn apply_theme(ui: &mut egui::Ui) {
     v.window_fill = DIALOG_BG;
     v.extreme_bg_color = INPUT_BG;
     v.faint_bg_color = ROW_BG;
-    v.hyperlink_color = BLUE;
-    v.warn_fg_color = BLUE;
-    v.selection.bg_fill = BLUE;
+    v.hyperlink_color = ACCENT;
+    v.warn_fg_color = PURPLE;
+    v.selection.bg_fill = ACCENT;
     v.selection.stroke = egui::Stroke::new(1.0, INK);
-    v.widgets.hovered.bg_fill = egui::Color32::from_rgb(36, 62, 96);
-    v.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(36, 62, 96);
-    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, BLUE);
-    v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, BLUE);
-    v.widgets.active.bg_fill = BLUE;
-    v.widgets.active.weak_bg_fill = BLUE;
-    v.widgets.active.bg_stroke = egui::Stroke::new(1.0, BLUE);
+    v.widgets.hovered.bg_fill = egui::Color32::from_rgb(49, 52, 90);
+    v.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(49, 52, 90);
+    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, ACCENT);
+    v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, ACCENT);
+    v.widgets.active.bg_fill = ACCENT;
+    v.widgets.active.weak_bg_fill = ACCENT;
+    v.widgets.active.bg_stroke = egui::Stroke::new(1.0, ACCENT);
     v.widgets.active.fg_stroke = egui::Stroke::new(1.0, INK);
+    v.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, TEXT);
     v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, BORDER);
     v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, TEXT);
-    v.widgets.open.bg_stroke = egui::Stroke::new(1.0, BLUE);
-    v.window_stroke = egui::Stroke::new(1.0, BLUE_DIM);
+    v.widgets.open.bg_stroke = egui::Stroke::new(1.0, ACCENT);
+    v.window_stroke = egui::Stroke::new(1.0, ACCENT_DIM);
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -668,7 +694,7 @@ pub fn show_dialog(
             egui::Frame::NONE
                 .fill(DIALOG_BG)
                 .inner_margin(10.0)
-                .stroke(egui::Stroke::new(1.0, BLUE_DIM)),
+                .stroke(egui::Stroke::new(1.0, ACCENT_DIM)),
         )
         .show(ctx, |ui| {
             apply_theme(ui);
@@ -804,7 +830,7 @@ fn footer(ui: &mut egui::Ui, source: &str, prefill: Option<&str>) {
     ui.label(
         egui::RichText::new("内存编辑：确定写入本会话 TCH 对象并标 ● 已改；尚未写回 DWG")
             .small()
-            .color(BLUE),
+            .color(ACCENT),
     );
 }
 
@@ -812,7 +838,7 @@ fn primary_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
     let text = egui::RichText::new(label)
         .strong()
         .color(if enabled { INK } else { TEXT_WEAK });
-    let button = egui::Button::new(text).fill(if enabled { BLUE } else { ROW_BG });
+    let button = egui::Button::new(text).fill(if enabled { ACCENT } else { ROW_BG });
     ui.add_enabled(enabled, button).clicked()
 }
 
@@ -823,7 +849,7 @@ fn preset_column(ui: &mut egui::Ui, title: &str, current: f64, on_pick: &mut dyn
             let selected = (current - preset).abs() < 1e-6;
             let text = egui::RichText::new(format!("{preset:.0}")).color(if selected { INK } else { TEXT });
             let button = egui::Button::new(text)
-                .fill(if selected { BLUE } else { egui::Color32::TRANSPARENT })
+                .fill(if selected { ACCENT } else { egui::Color32::TRANSPARENT })
                 .min_size(egui::vec2(32.0, 16.0));
             if ui.add(button).clicked() {
                 on_pick(preset);
@@ -888,8 +914,8 @@ fn wall_dialog(
                 ui.add(egui::DragValue::new(&mut right).speed(10.0).range(0.0..=5000.0));
             });
             ui.horizontal(|ui| {
-                ui.label("墙宽");
-                ui.strong(format!("{:.0}", left + right));
+                ui.label(egui::RichText::new("墙宽").color(TEXT));
+                ui.label(egui::RichText::new(format!("{:.0}", left + right)).color(TEXT).strong());
             });
             ui.horizontal(|ui| {
                 ui.label("墙高");
