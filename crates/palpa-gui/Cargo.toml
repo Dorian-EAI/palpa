@@ -11,6 +11,7 @@ palpa-cad = { workspace = true, features = ["io"] }
 palpa-dwg.workspace = true
 palpa-codec.workspace = true
 palpa-schema.workspace = true
+palpa-plan.workspace = true
 serde_json.workspace = true
 eframe = { version = "0.36", default-features = true }
 cadcraft-engine = "1.4.7"

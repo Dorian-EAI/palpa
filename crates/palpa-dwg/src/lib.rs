@@ -9,6 +9,7 @@
 pub mod filer;
 pub mod native;
 pub mod wallgeom;
+pub mod writeback;
 
 use acadrust::objects::ObjectType;
 use acadrust::{CadDocument, DwgReader, EntityType};

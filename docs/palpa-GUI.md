@@ -175,3 +175,52 @@ python3 tools/arx/winres.py strings out/arx/sys24x64/tch_kerncmd.arx --json out/
   - `GRAD_START #5290DF` → `GRAD_END #8352DF` 原色渐变条画在左栏 `Palpa` 标题正下方（顶点着色四边形 `logo_gradient_bar`，无纹理依赖）；
   - 面板底色改低饱和靛紫灰（`PANEL_BG #1B1C29`、`DIALOG_BG #232436`、`INPUT_BG #13141E`），`INK #12132B`（按钮深字对比度 5.45:1）；`apply_theme` 补 `widgets.noninteractive.fg_stroke = TEXT`，修掉 `ui.strong` 继承 CADCraft 暗色导致 `墙宽` 数值发暗的问题。
 - **证据**：`out/gui-rea/08-palpa-brand-indigo-violet-dialog.png`、`out/gui-rea/09-palpa-brand-final.png`。已重打包 `Palpa.app` 与 zip 并推送。
+
+### 五版（2026-12-27 深夜）：原生 DWG 写回、画布实时同步、画布放置、规划进 GUI
+
+针对上一轮列出的硬伤逐项落地，并在真实样图「写盘 → 重开」上做了字节级验证：
+
+#### 1. 原生 DWG 自定义对象写回（`palpa-dwg/src/writeback.rs` + `palpa-codec` 文本流编码）
+- **原理**：acadrust 把 `TCH_*` 自定义实体存为 `EntityType::Unknown`，完整保留 `raw_dwg_data`（记录合并流原始字节），`DwgWriter` 写出时按原版本重新打 `ModularShort` 长度、`ModularChar(handle_bits)`（R2010+）和 CRC-16，正文原样输出。因此改写类体位流即可得到**真正的原生 `TCH_*` 记录**，而非贴皮。
+- **三流回填公式（按 `DwgMergedWriter::merge_three_stream` 与 `DwgBitReader::set_position_by_flag` 核对）**：
+  `[公共头前缀][新 main 位流 + 原 main 尾填充][新 text 位流][size 字 + 文本存在标志位][原句柄流及尾填充]`，重算 `handle_start` 与 `handle_bits = 总字节×8 − handle_start`。
+  - **硬自证（单元测试）**：不改任何字段重建时，`t1-src.dwg`（标准 `1027`，**258 个实体**）与 `space-base.dwg`（`1027v9` 非空文本流，**>100 个实体**）重建出的 `raw` **逐字节等于原文件**，`handle_bits` 完全一致。
+- **v9 `sv` 文本流数值写回**：发现 `TCH_OPENING.v9` 等的宽/高/门槛高/类型是 `sv` 读者，存在文本流里（`'A'-pair` base-26 编码字符串 + `TU` UTF-16LE）。为此在 `palpa-codec` 新增 `encode_value_string`（`decode_value_string` 精确逆变换）与 `encode_text_stream`：按与 `encode_into` 相同的条件/重复/嵌套组顺序遍历，未改项逐位拷贝原 `TU` 片段，改过的 `sv` 重新编码为 `TU`。
+- **安全闸门**：每次改写前必须用 `verified_body_schema` 找到逐位闭合 schema（支持 `"1027"` 与 `"1027v9"` 版本标签），重写后先 `layout` + `decode_with_text` 解码并**逐字段比对全部字段值等于目标值**、主/文本流自编码幂等，全部通过才写进 `CadDocument`；任一失败拒绝提交。写盘后 GUI 还会 `load_doc` 重读磁盘文件确认可打开。
+- **支持的原生字段写回范围**：
+  - 墙（`TCH_WALL`/`TCH_CURTAIN_WALL`）：`blob_raw` 内左/右面宽标量（`0x4d`/`0x45`，逆混淆 `obfuscate` 已做精确往返测试）与墙高（`0x3d`）。
+  - 门窗（`TCH_OPENING`）：宽、高、门槛高、`kind`（普通门 0 / 普通窗 1），**标准 `width/height/insert_z/kind` 与 v9 `d150/d160/d158/u174` 两种版式都支持**（v9 同步更新 `pt138.z`）；代码与端到端测试实测了 `space-base.dwg` 的 v9 门窗写盘后磁盘重读生效。
+  - 柱（`TCH_COLUMN`）：`d1d0` 柱高 + 标准版式平铺 `o{n}_pt{i}` 截面顶点按目标横向/纵向缩放（圆截面改直径、按圆心等比缩放；多边形按外接框中心缩放）。已实证柱高 3000→3800、截面缩放写入 DWG 并重读生效。
+  - **限制**：仅 R2010+（AC1024/1027/1032）做原生位流写回，AC1018/R2007 明确拒绝并提示导出几何 DXF/DWG；无逐位闭合 schema 的对象拒绝写原生记录（仍可导出画布几何 DXF）。
+
+#### 2. 画布实时同步、非覆盖另存与防误覆盖（`palpa-gui/src/live.rs`、`main.rs`）
+- 参数框按钮改为「应用到选中对象」：先 `apply_dialog` 更新对象模型，再在同一事务里重画画布几何（`PALPA_TCH` 图层，带 CADCraft undo 快照与 `revision` 递增，可 Ctrl+Z 撤销画布叠加层），并同步 `cad_doc` 的标准几何与原生 `TCH` 位流。只有 `modified || is_new` 的对象画叠加几何，**未改对象零污染**。
+- **柱横向/纵向现在可改**（圆形为直径，对话框联动禁用纵向重复输入），特性面板新增「横向（截面宽）/纵向（截面深）」。柱高、墙高是竖向尺寸，平面外轮廓/双线间距不随其变，状态文案明确说明。
+- **安全另存**：左栏常驻「另存 DWG」「导出 DXF」：
+  - `non_clobber_path` 永不返回已存在路径（自动 `_1`、`_2` 后缀），写出后再从磁盘 `load_doc` / `dxf::read` 回读校验；另写 `<名>.changes.json` 审计清单记录每个原生补丁字段、比特长度变化、放置/删除/图层操作事件。
+  - 可用环境变量 `PALPA_GUI_SAVE_DIR` 指定另存目录。
+- **防 CADCraft Ctrl+S 误覆盖原 DWG**：CADCraft `Drawing` 不含 `Unknown` 自定义类，若用自带 qsave 覆盖原 `.dwg` 会丢掉天正类。现在 `open_drawing` 传 `path: None`，CADCraft `qsave` 自动路由到 `ui.saveas`，而 `pick_save` 为 `None` 时 `ui.saveas` 是**零写盘空操作**（`cadcraft-ui-egui/menus.rs` 已核对源码）。原图物理上不会被本软件覆盖。
+
+#### 3. 画布新建构件（连续取点放置）
+- 墙/门窗/柱参数框新增「放置新…」按钮（无需先选对象）：关闭参数框、画布顶部出现自动折行提示横幅和实时橡皮筋预览（紫色线框）：
+  - 新墙：第 1 次点击取起点，第 2 次取终点生成 `左宽/右宽/墙高` 墙（段长 < 50 mm 拒绝），随后继续下一段，连续绘制；
+  - 新柱：点击中心放置 `横向×纵向`（支持 `转角` 旋转）矩形/圆形截面；
+  - 新门窗：点击靠近墙轴线（容差 `左右宽和 + 300` mm）自动吸附到墙轴投影、继承墙转角与墙厚，空白处自由放置。
+- Esc 或画布内右键退出放置；右栏「删除选中构件」需**连点两次确认**，会删除画布叠加几何、`cad_doc` 中对应标准几何，以及（非新建对象）原生 `TCH` 自定义记录（`acadrust::remove_entity` 同步清理块表归属）。
+- **诚实边界**：新建构件写入的是 `PALPA_TCH` 图层上的标准 LINE/CIRCLE 几何（与 T3 导出图的表达同级），不是新建二进制原生 `TCH` 自定义类实例（伪造新句柄/所有者链会破坏 DWG 记录一致性，刻意不做）；双跑楼梯仍未绑定 `TCH_RECTSTAIR` 实例，参数框不开放放置/应用。
+
+#### 4. 规划排房接进 GUI
+- 左栏新增 `[命令面板] [规划排房]` 切换页签（默认仍在命令页）。规划页提供带长/进深/走廊宽/走廊净宽校验/北窗相对起终点/房间数/单间最小净宽/门净宽/门侧预留/隔墙厚/步长输入，直接调用 `palpa_plan::solve`（原规划内核，含精确通行证明与独立复核，非另一套简化算法）。
+- 「求解排房」：结果在新页签（`Palpa 方案 #N`）展示**首选单案**（`scheme::build` 单面板，房间面积/临窗/门位/走廊/指标文字），视口按真实画布纵横比拟合宽高并跨页签切换保持数帧不被覆盖；`Infeasible`/`Unsupported`/`Unknown` 如实展示原因，不当可行解。
+- 「导出方案 DXF」：导出含**基准面板 + 前 5 个候选对比面板**的完整方案图（`PALPA-BAND/ROOM/DOOR/WINDOW/TEXT` 图层），非覆盖命名并回读校验。
+
+#### 5. 命令接入扩充（9 → 15 条）与剩余边界
+- 新增 6 条图层控制真实实现（不是弹「已登记」）：`TopenAllLayer` 图层全开、`TResetAllLayer` 图层恢复（开+解冻）、`TOffLayer` 关闭图层（选中对象所在层）、`TFreezeLayer` 冻结图层、`TUnFreezeLayer` 解冻图层、`TLayerManager` 图层管理（调 CADCraft `LAYER` 并提示右侧图层停靠面板）。图层修改同步写入 `Drawing` 图层表与 `cad_doc` 图层标志（另存 DWG 同样生效）。
+- 其余 **413 条** 命令仍只登记未接入（尺寸标注、符号、立面剖面、三维等未伪造实现）。`wired` 计数测试同步更新为 15。
+- 注意 `blob` `0x45/0x4d` 面宽标量：实测样本值多为 `100/100`、`0/100`、`50` 等，并非全部墙的真实左右半宽（厚墙参数体系未完全逆完），因此墙左/右宽目前沿用该映射并在界面与文案中注明其性质；柱截面顶点坐标与门窗宽高则是经坐标/块比例 oracle 实证与逐位往返校验的字段。
+
+#### 6. 测试与实证材料
+- `cargo test --workspace`：**167 passed / 0 failed / 0 warnings**。新增覆盖：墙 blob 逆混淆往返、主/文本流不变重建逐字节相等、原生补丁写盘重开（未改对象逐位不变）、`t1-src` 墙+柱 与 `space-base` v9 门窗 GUI 模型→应用→原生写回→非覆盖另存→磁盘重读全链路、放置吸附与旋转截面、图层命令、默认规划参数可解与 DXF 导出、非覆盖文件名不冲突。
+- 端到端截图：`out/gui-rea/11-demo-apply-wall-native-canvas.png`（改墙后画布叠加几何 + 右栏已改值 + 原生计数）、`12-demo-place-wall-canvas.png`（放置横幅与新建墙对象）、`13-demo-plan-scheme-tab.png`（规划表单 + `Palpa 方案 #1` 首选方案图）。
+- 演示/截图开关：`PALPA_GUI_DEMO=apply_wall|place_wall|plan`、`PALPA_GUI_LEFT_TAB=1|plan`、`PALPA_GUI_SAVE_DIR=<目录>`（原有 `PALPA_GUI_SELECT`/`PALPA_GUI_DIALOG` 保留）。
+

@@ -2,14 +2,140 @@
 //!
 //! CADCraft's editor knows AutoCAD entities; it has no idea that `TCH_WALL`
 //! exists. This module produces the other half: every `TCH_*` record decoded
-//! through its schema, with the verification result and a placement anchor, so
-//! the panel can list them and jump the canvas to one.
+//! through its verified schema (both standard `1027` main-stream and v9
+//! `1027v9` main+text-stream layouts via `palpa_dwg::writeback`), with the
+//! verification result, placement anchor and column outline so the panel can
+//! list, edit and place them.
 
-use palpa_codec::{roundtrip, DecodeOptions};
+use palpa_codec::DecodeOptions;
 use palpa_schema::Registry;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ColumnOutline {
+    Circle { cx: f64, cy: f64, r: f64 },
+    Poly(Vec<(f64, f64)>),
+}
+
+impl ColumnOutline {
+    /// Bounding-box span `(width, depth)` in mm.
+    pub fn bbox(&self) -> (f64, f64) {
+        match self {
+            ColumnOutline::Circle { r, .. } => (2.0 * r, 2.0 * r),
+            ColumnOutline::Poly(pts) => {
+                if pts.is_empty() {
+                    return (0.0, 0.0);
+                }
+                let mut xmin = f64::MAX;
+                let mut xmax = f64::MIN;
+                let mut ymin = f64::MAX;
+                let mut ymax = f64::MIN;
+                for (x, y) in pts {
+                    xmin = xmin.min(*x);
+                    xmax = xmax.max(*x);
+                    ymin = ymin.min(*y);
+                    ymax = ymax.max(*y);
+                }
+                ((xmax - xmin).max(0.0), (ymax - ymin).max(0.0))
+            }
+        }
+    }
+
+    pub fn center(&self) -> (f64, f64) {
+        match self {
+            ColumnOutline::Circle { cx, cy, .. } => (*cx, *cy),
+            ColumnOutline::Poly(pts) => {
+                if pts.is_empty() {
+                    return (0.0, 0.0);
+                }
+                let (mut xmin, mut xmax, mut ymin, mut ymax) =
+                    (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+                for (x, y) in pts {
+                    xmin = xmin.min(*x);
+                    xmax = xmax.max(*x);
+                    ymin = ymin.min(*y);
+                    ymax = ymax.max(*y);
+                }
+                ((xmin + xmax) / 2.0, (ymin + ymax) / 2.0)
+            }
+        }
+    }
+}
+
+/// Ordered `(field_name, [x, y])` pairs for standard column outline fields
+/// `o{n}_pt{i}` (`n` from `n_outline`). Returns empty for nested `poly1e0` (v9)
+/// schemas, which are left untouched by outline scaling.
+pub fn column_point_entries(fields: &BTreeMap<String, Value>) -> Vec<(String, [f64; 2])> {
+    let Some(n) = fields.get("n_outline").and_then(Value::as_f64).map(|v| v as i64) else {
+        return Vec::new();
+    };
+    if n <= 0 || n > 512 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for i in 1..=n {
+        let key = format!("o{n}_pt{i}");
+        if let Some(arr) = fields.get(&key).and_then(Value::as_array) {
+            if let (Some(x), Some(y)) = (
+                arr.first().and_then(Value::as_f64),
+                arr.get(1).and_then(Value::as_f64),
+            ) {
+                out.push((key, [x, y]));
+            }
+        }
+    }
+    out
+}
+
+/// Build a drawable column outline from decoded fields (`o{n}_pt*` for
+/// standard layout). Circular columns (`n_outline == 2`, `d1d8 == 2`) become a
+/// circle through `pt1`/`pt2`; polygon outlines drop duplicate junction
+/// vertices for drawing (scaling still uses the raw `o{n}_pt*` entries).
+pub fn column_outline_of(fields: &BTreeMap<String, Value>) -> Option<ColumnOutline> {
+    let n = fields.get("n_outline").and_then(Value::as_f64).unwrap_or(0.0) as i64;
+    let entries = column_point_entries(fields);
+    if entries.len() < 2 {
+        return None;
+    }
+    if n == 2 {
+        let (x1, y1) = (entries[0].1[0], entries[0].1[1]);
+        let (x2, y2) = (entries[1].1[0], entries[1].1[1]);
+        let r = ((x1 - x2).powi(2) + (y1 - y2).powi(2)).sqrt() / 2.0;
+        if r > 0.0 {
+            return Some(ColumnOutline::Circle {
+                cx: (x1 + x2) / 2.0,
+                cy: (y1 + y2) / 2.0,
+                r,
+            });
+        }
+        return None;
+    }
+    let mut pts: Vec<(f64, f64)> = Vec::new();
+    for (_, p) in &entries {
+        let q = (p[0], p[1]);
+        if pts.last().is_none_or(|last| {
+            (last.0 - q.0).hypot(last.1 - q.1) > 1e-5
+        }) {
+            pts.push(q);
+        }
+    }
+    if pts.len() >= 2 {
+        if let (Some(first), Some(last)) = (pts.first().copied(), pts.last().copied()) {
+            if (first.0 - last.0).hypot(first.1 - last.1) < 1e-5 && pts.len() > 3 {
+                pts.pop();
+            }
+        }
+    }
+    if pts.len() >= 2 {
+        Some(ColumnOutline::Poly(pts))
+    } else {
+        Some(ColumnOutline::Poly(
+            entries.iter().map(|(_, p)| (p[0], p[1])).collect(),
+        ))
+    }
+}
 
 pub struct TchObject {
     pub handle: String,
@@ -21,20 +147,28 @@ pub struct TchObject {
     /// Placement point in model space: the decoded insert, else a wall's midpoint.
     pub anchor: Option<(f64, f64)>,
     pub wall: Option<palpa_dwg::wallgeom::WallGeom>,
-    /// Edited in this GUI session through a parameter dialog (memory only;
-    /// not written back to the DWG).
+    /// Edited through a parameter dialog in this GUI session.
     pub modified: bool,
+    /// Created by「放置新构件」in this session (no native TCH bitstream of its
+    /// own; saved as standard CAD geometry on `PALPA_TCH` layer).
+    pub is_new: bool,
+    /// Canvas (`Drawing`) model-space handles of Palpa-drawn geometry for this
+    /// object (replaced on each sync, removed on undo).
+    pub canvas_handles: Vec<u64>,
+    /// Native `CadDocument` handles of Palpa-drawn standard geometry for this
+    /// object (so saved DWG also carries edited/new geometry).
+    pub native_handles: Vec<u64>,
+    /// Column outline used for 特性 display and canvas drawing.
+    pub outline: Option<ColumnOutline>,
 }
 
 impl TchObject {
-    /// Human-readable one-liner for the list.
     #[allow(dead_code)]
     pub fn summary(&self) -> String {
         let mark = if self.verified { "" } else { "  (unverified)" };
         format!("{}{mark}", self.class)
     }
 
-    /// A scalar field as text, for the detail table.
     pub fn field_text(&self, key: &str) -> Option<String> {
         let v = self.fields.get(key)?;
         Some(match v {
@@ -61,8 +195,6 @@ impl TchObject {
     }
 }
 
-/// Schema registry location: `PALPA_SCHEMA_DIR`, then app-bundle / portable
-/// locations relative to the executable, then the workspace copy.
 pub fn schema_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("PALPA_SCHEMA_DIR") {
         if !dir.is_empty() && PathBuf::from(&dir).exists() {
@@ -88,8 +220,7 @@ pub fn schema_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../schema/classes")
 }
 
-/// Default drawing when launched without a file argument: bundled sample inside
-/// a `.app` (if shipped), then workspace sample if present, else `None` (empty).
+/// Default drawing when launched without a file argument.
 pub fn default_sample_dwg() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("PALPA_DEMO_DWG") {
         if !p.is_empty() {
@@ -105,15 +236,22 @@ pub fn default_sample_dwg() -> Option<PathBuf> {
             return Some(bundled);
         }
     }
-    let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../out/exp_space/t1-src.dwg");
+    let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out/exp_space/t1-src.dwg");
     if workspace.exists() {
         return Some(workspace);
     }
     None
 }
 
-/// Decode every `TCH_*` record of the drawing.
+fn fields_map(decoded: &palpa_codec::Decoded) -> BTreeMap<String, Value> {
+    let mut fields = BTreeMap::new();
+    for f in &decoded.fields {
+        fields.insert(f.name.clone(), f.value.to_json());
+    }
+    fields
+}
+
+/// Decode every `TCH_*` record of the drawing (standard `1027` and `1027v9`).
 pub fn load(path: &Path) -> Result<Vec<TchObject>, String> {
     let registry = Registry::load_dir(&schema_dir()).map_err(|e| e.to_string())?;
     let scan = palpa_dwg::scan(path).map_err(|e| e.to_string())?;
@@ -130,32 +268,35 @@ pub fn load(path: &Path) -> Result<Vec<TchObject>, String> {
 
     for body in bodies {
         let mut chosen: Option<(Option<String>, bool, BTreeMap<String, Value>)> = None;
-        for schema in registry.candidates(&body.class) {
-            if schema.fields.is_empty() {
-                continue;
-            }
-            if !schema.versions.is_empty() && !schema.versions.iter().any(|v| v == &version) {
-                continue;
-            }
-            let Ok((decoded, report)) = roundtrip(schema, &body.main, &opts) else {
-                continue;
-            };
-            let mut fields = BTreeMap::new();
-            if let Some(list) = decoded.to_json()["fields"].as_array() {
-                for f in list {
-                    if let (Some(name), Some(value)) =
-                        (f.get("name").and_then(|v| v.as_str()), f.get("value"))
-                    {
-                        fields.insert(name.to_string(), value.clone());
-                    }
+        // Fast path: bit-exact verified schema (supports text-stream v9 bodies).
+        if let Ok(vb) = palpa_dwg::writeback::verified_body_schema(
+            &registry,
+            &body.class,
+            &body.main,
+            &body.text,
+            &opts,
+        ) {
+            chosen = Some((vb.schema.variant.clone(), true, fields_map(&vb.decoded)));
+        } else {
+            // Fallback: partial decode for inspection (verified = false).
+            for schema in registry.candidates(&body.class) {
+                if schema.fields.is_empty() {
+                    continue;
                 }
-            }
-            if report.equal {
-                chosen = Some((schema.variant.clone(), true, fields));
-                break;
-            }
-            if chosen.is_none() {
-                chosen = Some((schema.variant.clone(), false, fields));
+                if !schema.versions.is_empty() && !schema.versions.iter().any(|v| v == &version) {
+                    continue;
+                }
+                let Ok((decoded, report)) = palpa_codec::roundtrip(schema, &body.main, &opts) else {
+                    continue;
+                };
+                let fields = fields_map(&decoded);
+                if report.equal {
+                    chosen = Some((schema.variant.clone(), true, fields));
+                    break;
+                }
+                if chosen.is_none() {
+                    chosen = Some((schema.variant.clone(), false, fields));
+                }
             }
         }
 
@@ -170,6 +311,11 @@ pub fn load(path: &Path) -> Result<Vec<TchObject>, String> {
             None
         };
         let anchor = anchor_of(&fields, wall.as_ref());
+        let outline = if body.class == "TCH_COLUMN" {
+            column_outline_of(&fields)
+        } else {
+            None
+        };
         let layer = layers
             .get(&(body.class.clone(), body.handle.clone()))
             .cloned()
@@ -185,6 +331,10 @@ pub fn load(path: &Path) -> Result<Vec<TchObject>, String> {
             anchor,
             wall,
             modified: false,
+            is_new: false,
+            canvas_handles: Vec::new(),
+            native_handles: Vec::new(),
+            outline,
         });
     }
     out.sort_by(|a, b| a.class.cmp(&b.class).then(a.handle.cmp(&b.handle)));
@@ -202,6 +352,14 @@ fn hex_bytes(s: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
+fn json_point2(v: Option<&Value>) -> Option<(f64, f64)> {
+    let arr = v?.as_array()?;
+    Some((
+        arr.first()?.as_f64()?,
+        arr.get(1)?.as_f64()?,
+    ))
+}
+
 fn anchor_of(
     fields: &BTreeMap<String, Value>,
     wall: Option<&palpa_dwg::wallgeom::WallGeom>,
@@ -209,6 +367,11 @@ fn anchor_of(
     let num = |k: &str| fields.get(k).and_then(Value::as_f64);
     if let (Some(x), Some(y)) = (num("insert_x"), num("insert_y")) {
         return Some((x, y));
+    }
+    for k in ["pt138", "pt1b8"] {
+        if let Some(p) = json_point2(fields.get(k)) {
+            return Some(p);
+        }
     }
     let w = wall?;
     Some((

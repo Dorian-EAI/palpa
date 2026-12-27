@@ -3360,6 +3360,8 @@ name = "palpa-dwg"
 version = "0.1.0"
 dependencies = [
  "acadrust 0.6.9 (git+https://github.com/CADcoLabs/acadrust?rev=4733d712730c81bc98fa950f24c8e74d1ab4345c)",
+ "palpa-codec",
+ "palpa-schema",
  "serde",
  "serde_json",
 ]
@@ -3376,6 +3378,7 @@ dependencies = [
  "palpa-cad",
  "palpa-codec",
  "palpa-dwg",
+ "palpa-plan",
  "palpa-schema",
  "serde_json",
 ]

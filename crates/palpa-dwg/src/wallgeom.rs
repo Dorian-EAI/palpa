@@ -36,6 +36,60 @@ fn rol4(x: u8) -> u8 {
     x.rotate_left(4)
 }
 
+/// Inverse of the byte loop in [`deobfuscate`]: re-obfuscate a deobfuscated
+/// 0x55-byte buffer back into its on-wire `blob_raw` bytes.
+///
+/// Decode maps every raw byte at indices `1..85` as `b[i] = rol4(raw[i]) ^ key`
+/// (the four 22-byte groups cover `1..=22`, `23..=44`, `45..=66`, `67..=84` for a
+/// 0x55-byte blob; index 0 is the `0x?A` key itself and never changes).
+/// Therefore `raw[i] = ror4(b[i] ^ key)`.
+pub fn obfuscate(decoded: &[u8]) -> Option<Vec<u8>> {
+    if decoded.len() < 85 {
+        return None;
+    }
+    let key = decoded[0];
+    if key & 0x0f != 0x0a {
+        return None;
+    }
+    let mut raw = vec![0u8; 85];
+    raw[0] = key;
+    for i in 1..85 {
+        raw[i] = (decoded[i] ^ key).rotate_right(4);
+    }
+    Some(raw)
+}
+
+/// Deobfuscate one 0x55 wall blob, let `f` mutate the decoded buffer, then
+/// re-obfuscate back to exactly 85 raw bytes. Fails closed when the input is
+/// not a valid wall blob.
+pub fn patch_blob(
+    blob: &[u8],
+    f: impl FnOnce(&mut Vec<u8>),
+) -> Result<Vec<u8>, String> {
+    let mut decoded = deobfuscate(blob).ok_or("blob_raw 不是合法的 0x55 墙 blob（解混淆失败）")?;
+    if blob.len() != 85 {
+        return Err(format!("墙 blob 长度应为 85 字节，实得 {}", blob.len()));
+    }
+    decoded.resize(85, 0);
+    f(&mut decoded);
+    obfuscate(&decoded).ok_or_else(|| "重新混淆墙 blob 失败".to_string())
+}
+
+/// Write wall face scalars (`faces` → `0x4d`/`0x45`) and wall height
+/// (`0x3d`) into a 0x55 `blob_raw`, returning new raw 85 bytes.
+/// Also returns the updated decoded scalar tuple for convenience.
+pub fn set_wall_faces_height(
+    blob: &[u8],
+    faces: [f64; 2],
+    height: f64,
+) -> Result<Vec<u8>, String> {
+    patch_blob(blob, |d| {
+        d[0x3d..0x45].copy_from_slice(&height.to_le_bytes());
+        d[0x45..0x4d].copy_from_slice(&faces[1].to_le_bytes());
+        d[0x4d..0x55].copy_from_slice(&faces[0].to_le_bytes());
+    })
+}
+
 /// Deobfuscate the raw blob; `None` when the header byte is not a known
 /// `0x?A` marker (the ARX checks `blob[0] & 0x0f == 0xa`).
 pub fn deobfuscate(blob: &[u8]) -> Option<Vec<u8>> {
@@ -104,5 +158,24 @@ mod tests {
             .step_by(2)
             .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn obfuscate_is_exact_inverse_of_deobfuscate() {
+        let raw = hex(BLOB);
+        let dec = deobfuscate(&raw).unwrap();
+        assert_eq!(obfuscate(&dec).unwrap(), raw, "encode(decode(x)) == x");
+        assert_eq!(patch_blob(&raw, |_| {}).unwrap(), raw, "no-op patch preserves bytes");
+    }
+
+    #[test]
+    fn patch_faces_height_updates_decoded_geometry() {
+        let raw = hex(BLOB);
+        let patched = set_wall_faces_height(&raw, [150.0, 120.0], 3600.0).unwrap();
+        assert_eq!(patched.len(), 85);
+        let g = from_blob(&patched).unwrap();
+        assert_eq!(g.height, 3600.0);
+        assert_eq!(g.faces, [150.0, 120.0]);
+        assert!((g.length() - 600.0).abs() < 1e-6, "axis unchanged");
     }
 }

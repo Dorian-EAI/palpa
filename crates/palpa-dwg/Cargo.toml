@@ -7,5 +7,7 @@ description = "Extract Tianzheng (TArch) custom-class records from DWG files via
 
 [dependencies]
 acadrust.workspace = true
+palpa-codec.workspace = true
+palpa-schema.workspace = true
 serde.workspace = true
 serde_json.workspace = true

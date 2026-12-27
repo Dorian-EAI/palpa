@@ -6,13 +6,15 @@
 
 | 项 | 大小 | 说明 |
 |---|---|---|
-| `Palpa.app` | 37 MB | 桌面软件，双击即开（内置示例 `t1-src.dwg` 与全部 `schema/classes/*.toml`）；`Contents/Resources/` 内含 schema 与 sample |
+| `Palpa.app` | 57 MB | 桌面软件，双击即开（内置示例 `t1-src.dwg` 与全部 `schema/classes/*.toml`）；`Contents/Resources/` 内含 schema 与 sample |
 | `bin/palpa` | ~25 MB | 命令行 release 二进制，自动找上级 `schema/`；`--schema-dir` 或 `PALPA_SCHEMA_DIR` 可覆盖 |
 | `schema/`、`samples/` | <1 MB | CLI 用的 schema 与示例 |
 | `dist/Palpa-macOS-arm64.zip` | 25 MB | 同一套软件的压缩包，方便拷到硬盘备份或拷到别的 Mac |
 
 验证过的内容（2026-12-27）：
-- 双击/`open Palpa.app`：自动打开内置 `t1-src.dwg`，天正对象 **259 · 259 verified**（schema 从 App 包内读取）。
+- 双击/`open Palpa.app`：自动打开内置 `t1-src.dwg`，自定义对象 **259 · 259 verified**（schema 从 App 包内读取）。
+- 当前版本已支持：参数框改参实时同步画布并改写原生 `TCH` 位流（R2010+，含 v9 文本流数值）、「另存 DWG」非覆盖副本（自动回读校验 + `.changes.json` 清单）、「导出 DXF」、参数框「放置新墙/门窗/柱」在画布连续取点（Esc/右键退出）、左栏「规划排房」求解并在新页签/导出 DXF 展示方案。
+- **重要**：请用左栏「另存 DWG」保存原生修改，不要用顶部 CADCraft 的保存图标（已设 `path=None` 防覆盖保护，点了不会写盘，也不会覆盖原图）。
 - 在 `/tmp` 下运行 `bin/palpa plan all`（case A 可行 3 案）与 `bin/palpa preview samples/t1-src.dwg --out preview.png`（315 模型实体、出图成功）均正常。
 - 重新打包命令：`bash tools/package-mac.sh`。
 
@@ -58,6 +60,6 @@ cp "$SRC/dist/Palpa-macOS-arm64.zip" "$DST/"
    rm -rf out tools/bin tools/rea-rust PALPA-WIN
    ```
 
-   这样 Mac 上剩下：主体软件 `dist/`（63 MB）+ 源码/schema/docs（几 MB）。`Palpa.app` 内置了 schema 与示例，照样独立运行。
+   这样 Mac 上剩下：主体软件 `dist/`（解压目录约 83 MB + zip 约 33 MB，共约 116 MB）+ 源码/schema/docs（几 MB）。`Palpa.app` 内置了 schema 与示例，照样独立运行。
 
 > 安全边界：以上 `rm -rf` 我没有替你执行。请在 `rsync` 完成并抽查外置盘文件后再运行。

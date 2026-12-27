@@ -160,6 +160,18 @@ pub enum WiredCommand {
     Dialog(DialogKind),
     ObjectInfo,
     ObjectEdit,
+    /// 图层全开（所有图层打开/解冻）。
+    AllLayersOn,
+    /// 图层恢复（打开并解冻全部图层）。
+    LayersDefault,
+    /// 关闭选中对象所在图层。
+    OffSelectedLayer,
+    /// 冻结选中对象所在图层。
+    FreezeSelectedLayer,
+    /// 解冻选中对象所在图层。
+    ThawSelectedLayer,
+    /// 图层管理（打开 CADCraft 图层管理/图层特性）。
+    LayerManager,
 }
 
 /// Map a T20V8 command alias to its wired handler. Parameter-window aliases
@@ -175,6 +187,12 @@ pub fn wired(command: &str) -> Option<WiredCommand> {
         "TRStair" => Some(WiredCommand::Dialog(DialogKind::Stair)),
         "TObjinfo" => Some(WiredCommand::ObjectInfo),
         "TObjEdit" => Some(WiredCommand::ObjectEdit),
+        "TopenAllLayer" => Some(WiredCommand::AllLayersOn),
+        "TResetAllLayer" => Some(WiredCommand::LayersDefault),
+        "TOffLayer" => Some(WiredCommand::OffSelectedLayer),
+        "TFreezeLayer" => Some(WiredCommand::FreezeSelectedLayer),
+        "TUnFreezeLayer" => Some(WiredCommand::ThawSelectedLayer),
+        "TLayerManager" => Some(WiredCommand::LayerManager),
         _ => None,
     }
 }
@@ -378,9 +396,9 @@ impl OpeningParams {
             self.prefill = None;
             return false;
         }
-        let width = field_f64(o, "width");
-        let height = field_f64(o, "height");
-        let sill = field_f64(o, "insert_z");
+        let width = opening_width(o);
+        let height = opening_height(o);
+        let sill = opening_sill(o);
         if width.is_none() && height.is_none() {
             self.prefill = None;
             return false;
@@ -394,10 +412,7 @@ impl OpeningParams {
         if let Some(s) = sill {
             self.sill = s;
         }
-        self.kind = match field_f64(o, "kind") {
-            Some(1.0) => 1,
-            _ => 0,
-        };
+        self.kind = if opening_kind(o) == 1.0 { 1 } else { 0 };
         self.prefill = Some(format!(
             "来自选中门窗 {}：{} {:.0}×{:.0}，门槛高 {:.0}",
             o.handle,
@@ -459,8 +474,28 @@ impl ColumnParams {
         };
         self.tab = 0;
         self.height = height;
-        self.shape = if field_f64(o, "d1d8") == Some(2.0) { 1 } else { 0 };
-        self.prefill = Some(format!("来自选中柱 {}：柱高 {:.0}（{}）", o.handle, height, if self.shape == 1 { "圆形" } else { "多边形" }));
+        self.shape = if field_f64(o, "d1d8") == Some(2.0) {
+            1
+        } else if field_f64(o, "n_outline").unwrap_or(6.0) > 6.0 {
+            2
+        } else {
+            0
+        };
+        let (mut w, mut d) = (self.width, self.depth);
+        if let Some(out) = &o.outline {
+            let (bw, bd) = out.bbox();
+            if bw > 1e-6 { w = bw; }
+            if bd > 1e-6 { d = bd; }
+        } else if let (Some(x), Some(y)) = (field_f64(o, "insert_x"), field_f64(o, "insert_y")) {
+            let _ = (x, y);
+        }
+        self.width = w;
+        self.depth = if self.shape == 1 { w } else { d };
+        self.prefill = Some(format!(
+            "来自选中柱 {}：柱高 {:.0} · 横向 {:.0} · 纵向 {:.0}（{}）",
+            o.handle, self.height, self.width, self.depth,
+            if self.shape == 1 { "圆形" } else { "多边形" }
+        ));
         true
     }
 }
@@ -501,6 +536,7 @@ impl Default for StairParams {
     }
 }
 
+#[derive(Clone, Debug)]
 pub enum ActiveDialog {
     Wall(WallParams),
     Opening(OpeningParams),
@@ -525,10 +561,9 @@ pub fn type_label(o: &TchObject) -> String {
     match o.class.as_str() {
         "TCH_WALL" => "墙".to_string(),
         "TCH_CURTAIN_WALL" => "幕墙".to_string(),
-        "TCH_OPENING" => match field_f64(o, "kind") {
-            Some(1.0) => "窗".to_string(),
-            _ => "门".to_string(),
-        },
+        "TCH_OPENING" => {
+            if opening_kind(o) == 1.0 { "窗".to_string() } else { "门".to_string() }
+        }
         "TCH_COLUMN" => "柱".to_string(),
         "TCH_TEXT" | "TCH_MTEXT" => "文字".to_string(),
         "TCH_DIMENSION2" => "尺寸标注".to_string(),
@@ -555,7 +590,9 @@ pub fn property_groups(o: &TchObject) -> Vec<(&'static str, Vec<(String, String)
     }
     regular.push((
         "验证".to_string(),
-        if o.verified {
+        if o.is_new {
+            "新建·标准几何".to_string()
+        } else if o.verified {
             "逐位相等".to_string()
         } else {
             "未验证".to_string()
@@ -576,27 +613,24 @@ pub fn property_groups(o: &TchObject) -> Vec<(&'static str, Vec<(String, String)
             }
         }
         "TCH_OPENING" => {
-            let kind = field_f64(o, "kind").unwrap_or(0.0);
-            let is_window = kind == 1.0;
+            let is_window = opening_kind(o) == 1.0;
             data.push((
                 "类型".to_string(),
                 if is_window { "普通窗" } else { "普通门" }.to_string(),
             ));
-            if let Some(w) = field_f64(o, "width") {
+            if let Some(w) = opening_width(o) {
                 data.push((if is_window { "窗宽" } else { "门宽" }.to_string(), mm(w)));
             }
-            if let Some(h) = field_f64(o, "height") {
+            if let Some(h) = opening_height(o) {
                 data.push((if is_window { "窗高" } else { "门高" }.to_string(), mm(h)));
             }
-            if let Some(s) = field_f64(o, "insert_z") {
+            if let Some(s) = opening_sill(o) {
                 data.push(("门槛高".to_string(), mm(s)));
             }
-            if let (Some(x), Some(y)) = (field_f64(o, "insert_x"), field_f64(o, "insert_y")) {
+            if let Some((x, y)) = opening_xy(o) {
                 data.push(("插入点".to_string(), point(x, y)));
             }
-            if let Some(r) = field_f64(o, "rotation") {
-                data.push(("转角".to_string(), format!("{:.1}°", r.to_degrees())));
-            }
+            data.push(("转角".to_string(), format!("{:.1}°", opening_rotation(o).to_degrees())));
             if let Some(d) = field_f64(o, "depth") {
                 data.push(("洞口深".to_string(), mm(d)));
             }
@@ -607,6 +641,11 @@ pub fn property_groups(o: &TchObject) -> Vec<(&'static str, Vec<(String, String)
         "TCH_COLUMN" => {
             if let Some(h) = field_f64(o, "d1d0") {
                 data.push(("柱高".to_string(), mm(h)));
+            }
+            if let Some(out) = &o.outline {
+                let (w, d) = out.bbox();
+                data.push(("横向（截面宽）".to_string(), mm(w)));
+                data.push(("纵向（截面深）".to_string(), mm(d)));
             }
             if let Some(kindy) = field_f64(o, "d1d8") {
                 data.push((
@@ -640,8 +679,67 @@ pub fn property_groups(o: &TchObject) -> Vec<(&'static str, Vec<(String, String)
     groups
 }
 
-fn field_f64(o: &TchObject, key: &str) -> Option<f64> {
+pub fn field_f64(o: &TchObject, key: &str) -> Option<f64> {
     o.fields.get(key).and_then(Value::as_f64)
+}
+
+fn field_f64_any(o: &TchObject, keys: &[&str]) -> Option<f64> {
+    keys.iter().find_map(|k| field_f64(o, k))
+}
+
+/// Opening width: standard v5 `width` (`+0x150`) or v9 `d150` (`+0x150`).
+pub fn opening_width(o: &TchObject) -> Option<f64> {
+    field_f64_any(o, &["width", "d150"])
+}
+/// Opening height: standard `height` (`+0x160`) or v9 `d160` (`+0x160`).
+pub fn opening_height(o: &TchObject) -> Option<f64> {
+    field_f64_any(o, &["height", "d160"])
+}
+/// Opening sill (门槛高): standard `insert_z` (`+0x148`) or v9 `d158` (`+0x158`).
+pub fn opening_sill(o: &TchObject) -> Option<f64> {
+    field_f64_any(o, &["insert_z", "d158"])
+}
+/// Opening kind: standard `kind` (`+0x174`) or v9 `u174` (`+0x174`).
+pub fn opening_kind(o: &TchObject) -> f64 {
+    field_f64_any(o, &["kind", "u174"]).unwrap_or(0.0)
+}
+pub fn opening_rotation(o: &TchObject) -> f64 {
+    field_f64_any(o, &["rotation", "d168"]).unwrap_or(0.0)
+}
+pub fn opening_xy(o: &TchObject) -> Option<(f64, f64)> {
+    if let Some(a) = o.anchor {
+        return Some(a);
+    }
+    if let (Some(x), Some(y)) = (field_f64(o, "insert_x"), field_f64(o, "insert_y")) {
+        return Some((x, y));
+    }
+    o.fields.get("pt138").and_then(|v| v.as_array()).and_then(|a| {
+        let x = a.first().and_then(Value::as_f64)?;
+        let y = a.get(1).and_then(Value::as_f64)?;
+        Some((x, y))
+    })
+}
+
+/// Update the first existing key from `keys` (else insert `keys[0]`).
+fn put_field_any(o: &mut TchObject, keys: &[&str], val: Value) {
+    for k in keys {
+        if o.fields.contains_key(*k) {
+            o.fields.insert((*k).to_string(), val);
+            return;
+        }
+    }
+    if let Some(k0) = keys.first() {
+        o.fields.insert((*k0).to_string(), val);
+    }
+}
+
+fn hex_encode(b: &[u8]) -> String {
+    let mut s = String::with_capacity(2 + b.len() * 2);
+    s.push_str("0x");
+    for byte in b {
+        s.push_str(&format!("{byte:02x}"));
+    }
+    s
 }
 
 fn point(x: f64, y: f64) -> String {
@@ -668,16 +766,28 @@ fn row(ui: &mut egui::Ui, key: &str, value: &str) {
 /// landing on the dialog are not treated as object picks. `apply` writes the
 /// dialog's parameters into the selected TCH object in memory, flags it
 /// modified and reports the old→new evidence in `status`.
+#[derive(Default)]
+pub struct DialogFrame {
+    pub rect: Option<egui::Rect>,
+    /// `apply_dialog` succeeded into `objects[selected]` this frame.
+    pub applied: bool,
+    /// Dialog (with its current parameters) cloned when「放置新…」was clicked.
+    pub place_dialog: Option<ActiveDialog>,
+}
+
 pub fn show_dialog(
     ctx: &egui::Context,
     active: &mut Option<ActiveDialog>,
     objects: &mut [TchObject],
     selected: Option<usize>,
     status: &mut String,
-) -> Option<egui::Rect> {
-    let mut dialog = active.take()?;
+) -> DialogFrame {
+    let Some(mut dialog) = active.take() else {
+        return DialogFrame::default();
+    };
     let mut open = true;
     let mut apply = false;
+    let mut place = false;
     let title = match &dialog {
         ActiveDialog::Wall(_) => "绘制墙体 · 墙体 ｜ 玻璃幕",
         ActiveDialog::Opening(_) => "门窗 · TOpening",
@@ -699,31 +809,44 @@ pub fn show_dialog(
         .show(ctx, |ui| {
             apply_theme(ui);
             match &mut dialog {
-                ActiveDialog::Wall(p) => wall_dialog(ui, p, objects, selected, &mut apply),
-                ActiveDialog::Opening(p) => opening_dialog(ui, p, objects, selected, &mut apply),
-                ActiveDialog::Column(p) => column_dialog(ui, p, objects, selected, &mut apply),
+                ActiveDialog::Wall(p) => wall_dialog(ui, p, objects, selected, &mut apply, &mut place),
+                ActiveDialog::Opening(p) => opening_dialog(ui, p, objects, selected, &mut apply, &mut place),
+                ActiveDialog::Column(p) => column_dialog(ui, p, objects, selected, &mut apply, &mut place),
                 ActiveDialog::Stair(p) => stair_dialog(ui, p, &mut apply),
             }
         });
     let rect = window.map(|w| w.response.rect);
+    let mut applied_ok = false;
     if apply {
         let result = match selected {
             Some(i) if i < objects.len() => apply_dialog(&dialog, &mut objects[i]),
             _ => Err("先选择对象（右侧「特性」列表或画布点选）再应用".to_string()),
         };
         match result {
-            Ok(msg) => *status = msg,
+            Ok(msg) => {
+                *status = msg;
+                applied_ok = true;
+            }
             Err(err) => *status = format!("未应用：{err}"),
         }
     }
+    if place {
+        open = false;
+    }
+    let place_dialog = if place { Some(dialog.clone()) } else { None };
     if open {
         *active = Some(dialog);
     }
-    rect
+    DialogFrame {
+        rect,
+        applied: applied_ok,
+        place_dialog,
+    }
 }
 
-/// Apply a dialog's parameters to one decoded TCH object (session memory
-/// only; binary DWG write-back is not implemented). Returns old→new evidence.
+/// Apply a dialog's parameters to one TCH object model (`TchObject` fields +
+/// wall/outline geometry). The GUI layer (`live.rs`) subsequently syncs the
+/// canvas `Drawing` and patches the native `CadDocument` for DWG write-back.
 pub fn apply_dialog(dialog: &ActiveDialog, o: &mut TchObject) -> Result<String, String> {
     match dialog {
         ActiveDialog::Wall(p) => {
@@ -745,9 +868,21 @@ pub fn apply_dialog(dialog: &ActiveDialog, o: &mut TchObject) -> Result<String, 
             let before = (wall.faces, wall.height);
             wall.faces = [p.left, p.right];
             wall.height = p.height;
+            // Keep blob_raw in sync so native write-back encodes the new faces/height.
+            if let Some(old_hex) = o.fields.get("blob_raw").and_then(Value::as_str) {
+                let hex_str = old_hex.trim_start_matches("0x");
+                let raw: Vec<u8> = (0..hex_str.len() / 2)
+                    .filter_map(|i| u8::from_str_radix(&hex_str[i..i + 2], 16).ok())
+                    .collect();
+                if raw.len() == 85 {
+                    if let Ok(nb) = palpa_dwg::wallgeom::set_wall_faces_height(&raw, [p.left, p.right], p.height) {
+                        o.fields.insert("blob_raw".into(), Value::from(hex_encode(&nb)));
+                    }
+                }
+            }
             o.modified = true;
             Ok(format!(
-                "已应用（内存）：{} 左侧宽 {:.3}→{:.3}，右侧宽 {:.3}→{:.3}，墙高 {:.0}→{:.0}；材料/用途/防火/底高尚无对应解码字段，未落对象；尚未写回 DWG",
+                "已写入对象模型：{} 左宽 {:.1}→{:.1}，右宽 {:.1}→{:.1}，墙高 {:.0}→{:.0}（墙高为竖向尺寸，平面双线间距随左/右宽变化；面宽标量沿用 blob 0x4d/0x45 映射，材料/用途/防火/底高未映射）",
                 o.handle, before.0[0], p.left, before.0[1], p.right, before.1, p.height
             ))
         }
@@ -764,20 +899,28 @@ pub fn apply_dialog(dialog: &ActiveDialog, o: &mut TchObject) -> Result<String, 
             if p.count < 1 {
                 return Err("个数必须 ≥ 1".into());
             }
-            let before_w = field_f64(o, "width");
-            let before_h = field_f64(o, "height");
-            let before_s = field_f64(o, "insert_z");
-            let before_k = field_f64(o, "kind");
-            o.fields.insert("width".into(), Value::from(p.width));
-            o.fields.insert("height".into(), Value::from(p.height));
-            o.fields.insert("insert_z".into(), Value::from(p.sill));
-            o.fields.insert("kind".into(), Value::from(p.kind as f64));
-            if let (Some(x), Some(y)) = (field_f64(o, "insert_x"), field_f64(o, "insert_y")) {
+            let before_w = opening_width(o);
+            let before_h = opening_height(o);
+            let before_s = opening_sill(o);
+            let before_k = opening_kind(o);
+            put_field_any(o, &["width", "d150"], Value::from(p.width));
+            put_field_any(o, &["height", "d160"], Value::from(p.height));
+            put_field_any(o, &["insert_z", "d158"], Value::from(p.sill));
+            put_field_any(o, &["kind", "u174"], Value::from(p.kind as i64));
+            // v9 also stores insert point (x, y, sill) in pt138 — keep its z consistent.
+            if let Some(arr) = o.fields.get("pt138").and_then(Value::as_array).cloned() {
+                if arr.len() >= 3 {
+                    let x = arr[0].as_f64().unwrap_or(0.0);
+                    let y = arr.get(1).and_then(Value::as_f64).unwrap_or(0.0);
+                    o.fields.insert("pt138".into(), serde_json::json!([x, y, p.sill]));
+                    o.anchor = Some((x, y));
+                }
+            } else if let (Some(x), Some(y)) = (field_f64(o, "insert_x"), field_f64(o, "insert_y")) {
                 o.anchor = Some((x, y));
             }
             o.modified = true;
             Ok(format!(
-                "已应用（内存）：{} {} {:.0}×{:.0}→{:.0}×{:.0}，门槛高 {:.0}→{:.0}，类型 kind {}→{}；距/个数/编号是命令放置参数，不写对象；尚未写回 DWG",
+                "已写入对象模型：{} {} {:.0}×{:.0}→{:.0}×{:.0}，门槛高 {:.0}→{:.0}，类型 {}→{}（距/个数/编号为放置参数，不改既有对象）",
                 o.handle,
                 OPENING_TYPES[p.kind],
                 before_w.unwrap_or(0.0),
@@ -786,7 +929,7 @@ pub fn apply_dialog(dialog: &ActiveDialog, o: &mut TchObject) -> Result<String, 
                 p.height,
                 before_s.unwrap_or(0.0),
                 p.sill,
-                before_k.unwrap_or(0.0) as i64,
+                OPENING_TYPES.get(before_k as usize).copied().unwrap_or("门"),
                 p.kind,
             ))
         }
@@ -797,18 +940,171 @@ pub fn apply_dialog(dialog: &ActiveDialog, o: &mut TchObject) -> Result<String, 
             if p.height <= 0.0 {
                 return Err("柱高必须大于 0".into());
             }
-            let current_shape = if field_f64(o, "d1d8") == Some(2.0) { 1 } else { 0 };
-            if p.shape != current_shape {
-                return Err("截面形状/横向/纵向尚无直写字段：请保持原截面形状，只改柱高".into());
+            if p.width <= 0.0 || p.depth <= 0.0 {
+                return Err("横向/纵向截面尺寸必须大于 0".into());
             }
-            let before = field_f64(o, "d1d0");
+            let current_shape = if field_f64(o, "d1d8") == Some(2.0) { 1 } else { 0 };
+            if (p.shape == 1) != (current_shape == 1) {
+                return Err("截面形状（圆↔多边形拓扑）不可互换：请保持原截面形状，可改横向/纵向尺寸与柱高".into());
+            }
+            let before_h = field_f64(o, "d1d0");
             o.fields.insert("d1d0".into(), Value::from(p.height));
+
+            let entries = crate::tianz::column_point_entries(&o.fields);
+            let mut before_w = p.width;
+            let mut before_d = p.depth;
+            let mut scaled_pts = false;
+            if !entries.is_empty() {
+                let (mut xmin, mut xmax, mut ymin, mut ymax) =
+                    (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+                for (_, pt) in &entries {
+                    xmin = xmin.min(pt[0]);
+                    xmax = xmax.max(pt[0]);
+                    ymin = ymin.min(pt[1]);
+                    ymax = ymax.max(pt[1]);
+                }
+                if current_shape == 1 {
+                    // Circular outline: o2_pt1 / o2_pt2 are two endpoints of a
+                    // diameter (often horizontal so y-span of points is 0!).
+                    // Use max pairwise distance (true diameter) + midpoint.
+                    let (mut diam, mut cx, mut cy) = (0.0_f64, (xmin + xmax) / 2.0, (ymin + ymax) / 2.0);
+                    for i in 0..entries.len() {
+                        for j in (i + 1)..entries.len() {
+                            let d = (entries[i].1[0] - entries[j].1[0])
+                                .hypot(entries[i].1[1] - entries[j].1[1]);
+                            if d > diam {
+                                diam = d;
+                            }
+                        }
+                    }
+                    if let Some(out) = &o.outline {
+                        let (ocx, ocy) = out.center();
+                        if diam < 1e-6 {
+                            diam = out.bbox().0;
+                            cx = ocx;
+                            cy = ocy;
+                        } else if entries.len() == 2 {
+                            cx = (entries[0].1[0] + entries[1].1[0]) / 2.0;
+                            cy = (entries[0].1[1] + entries[1].1[1]) / 2.0;
+                        }
+                    }
+                    before_w = diam;
+                    before_d = diam;
+                    if diam > 1e-6 {
+                        let k = p.width / diam;
+                        for (name, pt) in &entries {
+                            let nx = cx + (pt[0] - cx) * k;
+                            let ny = cy + (pt[1] - cy) * k;
+                            o.fields.insert(name.clone(), serde_json::json!([nx, ny]));
+                        }
+                        if let Some(out) = o.outline.take() {
+                            o.outline = Some(match out {
+                                crate::tianz::ColumnOutline::Circle { r, .. } => {
+                                    crate::tianz::ColumnOutline::Circle {
+                                        cx,
+                                        cy,
+                                        r: r * k,
+                                    }
+                                }
+                                crate::tianz::ColumnOutline::Poly(pts) => {
+                                    crate::tianz::ColumnOutline::Poly(
+                                        pts.into_iter()
+                                            .map(|(x, y)| (cx + (x - cx) * k, cy + (y - cy) * k))
+                                            .collect(),
+                                    )
+                                }
+                            });
+                        } else {
+                            o.outline = crate::tianz::column_outline_of(&o.fields);
+                        }
+                        scaled_pts = true;
+                    }
+                } else {
+                    let (cur_w, cur_d) = (xmax - xmin, ymax - ymin);
+                    before_w = cur_w;
+                    before_d = cur_d;
+                    if cur_w > 1e-6 && cur_d > 1e-6 {
+                        let (kx, ky) = (p.width / cur_w, p.depth / cur_d);
+                        let cx = (xmin + xmax) / 2.0;
+                        let cy = (ymin + ymax) / 2.0;
+                        for (name, pt) in &entries {
+                            let nx = cx + (pt[0] - cx) * kx;
+                            let ny = cy + (pt[1] - cy) * ky;
+                            o.fields.insert(name.clone(), serde_json::json!([nx, ny]));
+                        }
+                        if let Some(out) = o.outline.take() {
+                            o.outline = Some(match out {
+                                crate::tianz::ColumnOutline::Circle { cx: ccx, cy: ccy, r } => {
+                                    crate::tianz::ColumnOutline::Circle {
+                                        cx: cx + (ccx - cx) * kx,
+                                        cy: cy + (ccy - cy) * ky,
+                                        r: r * ((kx.abs() + ky.abs()) / 2.0),
+                                    }
+                                }
+                                crate::tianz::ColumnOutline::Poly(pts) => {
+                                    crate::tianz::ColumnOutline::Poly(
+                                        pts.into_iter()
+                                            .map(|(x, y)| (cx + (x - cx) * kx, cy + (y - cy) * ky))
+                                            .collect(),
+                                    )
+                                }
+                            });
+                        } else {
+                            o.outline = crate::tianz::column_outline_of(&o.fields);
+                        }
+                        scaled_pts = true;
+                    }
+                }
+            } else if let Some(out) = o.outline.take() {
+                // New/unflattened outline: scale around its own bbox center.
+                let (ow, od) = out.bbox();
+                if ow > 1e-6 && od > 1e-6 {
+                    before_w = ow;
+                    before_d = od;
+                    let (cx, cy) = out.center();
+                    let (kx, ky) = if current_shape == 1 {
+                        let k = p.width / ow;
+                        (k, k)
+                    } else {
+                        (p.width / ow, p.depth / od)
+                    };
+                    o.outline = Some(match out {
+                        crate::tianz::ColumnOutline::Circle { r, .. } => {
+                            crate::tianz::ColumnOutline::Circle {
+                                cx,
+                                cy,
+                                r: (r * kx).max(1.0),
+                            }
+                        }
+                        crate::tianz::ColumnOutline::Poly(pts) => {
+                            crate::tianz::ColumnOutline::Poly(
+                                pts.into_iter()
+                                    .map(|(x, y)| (cx + (x - cx) * kx, cy + (y - cy) * ky))
+                                    .collect(),
+                            )
+                        }
+                    });
+                    scaled_pts = true;
+                } else {
+                    o.outline = Some(out);
+                }
+            }
             o.modified = true;
+            let pt_note = if scaled_pts {
+                "截面顶点坐标已同步改写（原生 o*_pt* 字段/轮廓几何）"
+            } else {
+                "截面顶点未平铺解码，仅柱高落字段"
+            };
             Ok(format!(
-                "已应用（内存）：{} 柱高 {:.0}→{:.0}（截面形状/横向/纵向/材料只读）；尚未写回 DWG",
+                "已写入对象模型：{} 柱高 {:.0}→{:.0}，横向 {:.0}→{:.0}，纵向 {:.0}→{:.0}；{}（材料/转角未映射写回）",
                 o.handle,
-                before.unwrap_or(0.0),
-                p.height
+                before_h.unwrap_or(0.0),
+                p.height,
+                before_w,
+                p.width,
+                before_d,
+                if current_shape == 1 { p.width } else { p.depth },
+                pt_note
             ))
         }
         ActiveDialog::Stair(_) => {
@@ -828,7 +1124,7 @@ fn footer(ui: &mut egui::Ui, source: &str, prefill: Option<&str>) {
             .color(TEXT_WEAK),
     );
     ui.label(
-        egui::RichText::new("内存编辑：确定写入本会话 TCH 对象并标 ● 已改；尚未写回 DWG")
+        egui::RichText::new("修改同步画布与原生 DWG 内存文档（标 ● 已改），点左侧「另存 DWG」写出副本，不覆盖原图")
             .small()
             .color(ACCENT),
     );
@@ -864,6 +1160,7 @@ fn wall_dialog(
     objects: &[TchObject],
     selected: Option<usize>,
     apply: &mut bool,
+    place: &mut bool,
 ) {
     let sel = selected_object(objects, selected);
     ui.horizontal(|ui| {
@@ -965,13 +1262,17 @@ fn wall_dialog(
         {
             p.set_from(sel);
         }
-        if primary_button(ui, "确定（应用到内存）", is_wall) {
+        if primary_button(ui, "应用到选中对象", is_wall) {
             *apply = true;
+        }
+        if ui.button("放置新墙").clicked() {
+            *place = true;
         }
     });
     footer(
         ui,
-        "绘制墙体（03-draw-wall-dialog.png）：左宽/右宽/墙高 ↔ TDbWall.faces[0..1]/height；底高/材料/用途/防火无对应解码字段",
+        "绘制墙体：左宽/右宽/墙高 ↔ blob 面宽标量/height；应用即改画布并重编码原生 DWG（另存副本生效）；放置新墙在画布连续取点",
+    
         p.prefill.as_deref(),
     );
 }
@@ -982,6 +1283,7 @@ fn opening_dialog(
     objects: &[TchObject],
     selected: Option<usize>,
     apply: &mut bool,
+    place: &mut bool,
 ) {
     let sel = selected_object(objects, selected);
     egui::Grid::new("opening_grid")
@@ -1085,13 +1387,16 @@ fn opening_dialog(
         {
             p.set_from(sel);
         }
-        if primary_button(ui, "确定（应用到内存）", is_opening) {
+        if primary_button(ui, "应用到选中对象", is_opening) {
             *apply = true;
+        }
+        if ui.button("放置新门窗").clicked() {
+            *place = true;
         }
     });
     footer(
         ui,
-        "插入门窗 TOpening（04-opening-dialog.png）：编号/类型/门宽/门高/门槛高/距/个数 ↔ TDbOpening width/height/insert_z/kind；距/个数不落对象",
+        "门窗参数：门宽/门高/门槛高/类型 ↔ width(d150)/height(d160)/insert_z(d158)/kind(u174)；应用写原生对象与画布；放置新门窗点选墙自动吸附",
         p.prefill.as_deref(),
     );
 }
@@ -1102,6 +1407,7 @@ fn column_dialog(
     objects: &[TchObject],
     selected: Option<usize>,
     apply: &mut bool,
+    place: &mut bool,
 ) {
     let sel = selected_object(objects, selected);
     ui.horizontal(|ui| {
@@ -1152,10 +1458,10 @@ fn column_dialog(
         .num_columns(4)
         .spacing([8.0, 6.0])
         .show(ui, |ui| {
-            ui.label("横向");
-            ui.add(egui::DragValue::new(&mut p.width).speed(10.0).range(0.0..=10_000.0));
+            ui.label(if p.shape == 1 { "直径" } else { "横向" });
+            ui.add(egui::DragValue::new(&mut p.width).speed(10.0).range(1.0..=10_000.0));
             ui.label("纵向");
-            ui.add(egui::DragValue::new(&mut p.depth).speed(10.0).range(0.0..=10_000.0));
+            ui.add_enabled(p.shape != 1, egui::DragValue::new(&mut p.depth).speed(10.0).range(1.0..=10_000.0));
             ui.end_row();
             ui.label("柱高");
             ui.add(egui::DragValue::new(&mut p.height).speed(50.0).range(0.0..=100_000.0));
@@ -1172,6 +1478,9 @@ fn column_dialog(
                 });
             ui.end_row();
         });
+    if p.shape == 1 {
+        p.depth = p.width;
+    }
     let is_column = sel.is_some_and(|o| o.class == "TCH_COLUMN");
     ui.horizontal(|ui| {
         if ui
@@ -1180,13 +1489,16 @@ fn column_dialog(
         {
             p.set_from(sel);
         }
-        if primary_button(ui, "确定（应用到内存）", is_column) {
+        if primary_button(ui, "应用到选中对象", is_column) {
             *apply = true;
+        }
+        if ui.button("放置新柱").clicked() {
+            *place = true;
         }
     });
     footer(
         ui,
-        "标准柱（05-column-dialog.png）：横向/纵向/柱高 3000/材料 钢筋砼/转角 0 ↔ TDbColumn d1d0/d1d8/outline；只直写柱高",
+        "标准柱：横向/纵向改 o*_pt* 截面顶点（平面立即可见），柱高写 d1d0（竖向，平面外轮廓不变）；支持原生 DWG 写回与画布放置",
         p.prefill.as_deref(),
     );
 }
@@ -1272,6 +1584,10 @@ mod tests {
             anchor: None,
             wall: None,
             modified: false,
+            is_new: false,
+            canvas_handles: Vec::new(),
+            native_handles: Vec::new(),
+            outline: None,
         }
     }
 
@@ -1316,6 +1632,12 @@ mod tests {
         assert_eq!(implemented("TRStair"), Some(DialogKind::Stair));
         assert_eq!(wired("TObjinfo"), Some(WiredCommand::ObjectInfo));
         assert_eq!(wired("TObjEdit"), Some(WiredCommand::ObjectEdit));
+        assert_eq!(wired("TopenAllLayer"), Some(WiredCommand::AllLayersOn));
+        assert_eq!(wired("TResetAllLayer"), Some(WiredCommand::LayersDefault));
+        assert_eq!(wired("TOffLayer"), Some(WiredCommand::OffSelectedLayer));
+        assert_eq!(wired("TFreezeLayer"), Some(WiredCommand::FreezeSelectedLayer));
+        assert_eq!(wired("TUnFreezeLayer"), Some(WiredCommand::ThawSelectedLayer));
+        assert_eq!(wired("TLayerManager"), Some(WiredCommand::LayerManager));
         assert_eq!(implemented("TRectAxis"), None);
         assert_eq!(wired("TRectAxis"), None);
         let cats = catalog();
@@ -1324,7 +1646,7 @@ mod tests {
             .flat_map(|c| c.commands.iter())
             .filter(|c| wired(&c.command).is_some())
             .count();
-        assert_eq!(count, 9, "9 条命令接入：7 条参数框别名 + 对象查询/对象编辑");
+        assert_eq!(count, 15, "15 条命令接入：7 参数框 + 对象查询/编辑 + 6 图层控制");
     }
 
     #[test]
@@ -1375,7 +1697,7 @@ mod tests {
         p.right = 200.0;
         p.height = 3600.0;
         let msg = apply_dialog(&ActiveDialog::Wall(p), &mut wall).unwrap();
-        assert!(msg.contains("左侧宽 0.000→50.000") && msg.contains("尚未写回 DWG"), "{msg}");
+        assert!(msg.contains("左宽 0.0→50.0"), "{msg}");
         assert!(wall.modified);
         let w = wall.wall.as_ref().unwrap();
         assert_eq!((w.faces, w.height), ([50.0, 200.0], 3600.0));
@@ -1409,11 +1731,19 @@ mod tests {
         assert!(err.contains("不是门窗"), "{err}");
 
         let mut column = object("TCH_COLUMN", &[("d1d0", 3000.0), ("d1d8", 0.0), ("n_outline", 6.0)]);
+        for (i, (x, y)) in [(0.0, 0.0), (600.0, 0.0), (600.0, 600.0), (0.0, 600.0), (0.0, 300.0), (300.0, 300.0)].iter().enumerate() {
+            column.fields.insert(format!("o6_pt{}", i + 1), serde_json::json!([x, y]));
+        }
+        column.outline = crate::tianz::column_outline_of(&column.fields);
         let mut cp = ColumnParams::from_selection(Some(&column));
         cp.height = 4200.0;
+        cp.width = 1200.0;
+        cp.depth = 900.0;
         apply_dialog(&ActiveDialog::Column(cp), &mut column).unwrap();
         assert_eq!(field_f64(&column, "d1d0"), Some(4200.0));
         assert!(column.modified);
+        let out = column.outline.as_ref().unwrap().bbox();
+        assert!((out.0 - 1200.0).abs() < 1e-6 && (out.1 - 900.0).abs() < 1e-6, "scaled outline span {out:?}");
         // Changing the section shape is refused (no writable outline fields yet).
         let mut wrong = ColumnParams::from_selection(Some(&column));
         wrong.shape = 1;
@@ -1473,7 +1803,7 @@ mod tests {
         assert_eq!(get("墙长"), Some("6000.000"));
         assert_eq!(type_label(&o), "墙");
 
-        let mut p = WallParams::from_selection(Some(&o));
+        let p = WallParams::from_selection(Some(&o));
         assert_eq!((p.left, p.right, p.height), (0.0, 100.0, 3000.0));
         assert!(p.prefill.as_deref().unwrap().contains("0x2A"));
     }

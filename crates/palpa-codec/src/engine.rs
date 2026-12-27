@@ -462,6 +462,19 @@ pub fn decode_value_string(s: &str) -> Option<String> {
     Some(out)
 }
 
+/// Inverse of [`decode_value_string`]: each ASCII byte `b` → `n = b ^ 0x05`
+/// → two base-26 letters (`'A' + n/26`, `'A' + n%26`). Exact inverse for all
+/// byte values (`0..=255` < 676).
+pub fn encode_value_string(plain: &str) -> String {
+    let mut out = String::with_capacity(plain.len() * 2);
+    for &ch in plain.as_bytes() {
+        let n = (ch ^ 0x05) as u16;
+        out.push((b'A' + (n / 26) as u8) as char);
+        out.push((b'A' + (n % 26) as u8) as char);
+    }
+    out
+}
+
 /// Parse a decoded value-string into the declared field type.
 fn decode_sv(f: &Field, text: &str) -> Result<Value, CodecError> {
     let t = text.trim();
@@ -1047,6 +1060,220 @@ fn encode_group_item(
     };
     encode_into(&f.fields, &sub, w, opts, &mut child)?;
     Ok(())
+}
+
+/// Encode the v9 text stream for `fields`, aligned with the original text
+/// stream (`orig_text` = `text_stream(raw, at)` from the same record).
+///
+/// Walks the schema in the exact order of [`encode_into`]. For every `sv`/`stu`
+/// field it consumes the original `TU` span from `orig_text` so the reader stays
+/// aligned, and:
+/// - when `f.name` is in `overrides`, writes a freshly encoded `TU` (for `sv`:
+///   value → numeric string → [`encode_value_string`] → `TU`; for `stu`: UTF-16
+///   text → `TU`);
+/// - otherwise copies the original `TU` bits verbatim (no formatting drift on
+///   untouched floats/strings).
+///
+/// All non-text readers write zero text bits and are skipped here, matching
+/// `decode_one` / `encode_one`. Returns `(packed_text_bytes, significant_bits)`.
+pub fn encode_text_stream(
+    schema: &SchemaFile,
+    fields: &[DecodedField],
+    orig_text: &[u8],
+    overrides: &std::collections::BTreeMap<String, Value>,
+    opts: &DecodeOptions,
+) -> Result<(Vec<u8>, usize), CodecError> {
+    let by_name: HashMap<&str, &Value> = fields
+        .iter()
+        .map(|f| (f.name.as_str(), &f.value))
+        .collect();
+    let mut w = BitWriter::new();
+    let mut r = BitReader::new(orig_text);
+    let mut env = Env::new(opts.version);
+    encode_text_into(
+        &schema.fields,
+        &by_name,
+        orig_text,
+        overrides,
+        &mut r,
+        &mut w,
+        *opts,
+        &mut env,
+    )?;
+    let bits = w.bit_len();
+    Ok((w.finish(), bits))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_text_into(
+    schema_fields: &[Field],
+    by_name: &HashMap<&str, &Value>,
+    orig_text: &[u8],
+    overrides: &std::collections::BTreeMap<String, Value>,
+    r: &mut BitReader<'_>,
+    w: &mut BitWriter,
+    opts: DecodeOptions,
+    env: &mut Env,
+) -> Result<(), CodecError> {
+    for f in schema_fields {
+        if !eval_cond(f, env)? {
+            continue;
+        }
+        let count = repeat_count(f, env)?;
+        let value = by_name.get(f.name.as_str()).ok_or_else(|| CodecError::Field {
+            field: f.name.clone(),
+            msg: "missing value for field".into(),
+        })?;
+        if f.ty == FieldType::Group {
+            if f.repeat.is_some() {
+                let Value::Array(items) = value else {
+                    return Err(CodecError::Field {
+                        field: f.name.clone(),
+                        msg: format!("expected array, found {}", value.type_name()),
+                    });
+                };
+                if items.len() != count {
+                    return Err(CodecError::Field {
+                        field: f.name.clone(),
+                        msg: format!("array length {} != repeat count {count}", items.len()),
+                    });
+                }
+                for item in items {
+                    encode_text_group_item(f, item, orig_text, overrides, r, w, opts, env)?;
+                }
+            } else {
+                encode_text_group_item(f, value, orig_text, overrides, r, w, opts, env)?;
+            }
+        } else if f.repeat.is_some() {
+            let Value::Array(items) = value else {
+                return Err(CodecError::Field {
+                    field: f.name.clone(),
+                    msg: format!("expected array, found {}", value.type_name()),
+                });
+            };
+            if items.len() != count {
+                return Err(CodecError::Field {
+                    field: f.name.clone(),
+                    msg: format!("array length {} != repeat count {count}", items.len()),
+                });
+            }
+            for item in items {
+                encode_text_leaf(f, item, orig_text, overrides, r, w)?;
+            }
+        } else {
+            encode_text_leaf(f, value, orig_text, overrides, r, w)?;
+        }
+        env.values.insert(f.name.clone(), (*value).clone());
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_text_group_item(
+    f: &Field,
+    item: &Value,
+    orig_text: &[u8],
+    overrides: &std::collections::BTreeMap<String, Value>,
+    r: &mut BitReader<'_>,
+    w: &mut BitWriter,
+    opts: DecodeOptions,
+    parent_env: &mut Env,
+) -> Result<(), CodecError> {
+    let Value::Object(pairs) = item else {
+        return Err(CodecError::Field {
+            field: f.name.clone(),
+            msg: format!("expected object, found {}", item.type_name()),
+        });
+    };
+    let sub: HashMap<&str, &Value> = pairs.iter().map(|(k, v)| (k.as_str(), v)).collect();
+    // Group conditions inside use group-local fields + outer env (same as encode_group_item,
+    // which seeded child Env with outer values then filled subfields).
+    let mut child = Env {
+        version: parent_env.version,
+        values: parent_env.values.clone(),
+    };
+    encode_text_into(&f.fields, &sub, orig_text, overrides, r, w, opts, &mut child)?;
+    // Surface child values back into parent env? `encode_group_item` used a fresh
+    // child Env and did NOT merge subfield values into outer env; keep identical.
+    Ok(())
+}
+
+fn encode_text_leaf(
+    f: &Field,
+    _v: &Value,
+    orig_text: &[u8],
+    overrides: &std::collections::BTreeMap<String, Value>,
+    r: &mut BitReader<'_>,
+    w: &mut BitWriter,
+) -> Result<(), CodecError> {
+    if !matches!(f.reader, Reader::Sv | Reader::Stu) {
+        return Ok(());
+    }
+    let start_bit = r.bit_pos();
+    // Read original TU from the original text stream to advance `r` by its span.
+    let pos0 = r.bit_pos();
+    let len = read_bs(r, &f.name)?;
+    if len < 0 {
+        return Err(CodecError::Field {
+            field: f.name.clone(),
+            msg: format!("negative TU length {len} at bit {pos0}"),
+        });
+    }
+    if len > 0 {
+        r.read_bytes(len as usize * 2)
+            .ok_or_else(|| eof(&f.name, pos0))?;
+    }
+    let end_bit = r.bit_pos();
+    let _ = (start_bit, end_bit);
+
+    if let Some(new_v) = overrides.get(&f.name) {
+        let plain = match f.reader {
+            Reader::Sv => sv_number_text(new_v).ok_or_else(|| CodecError::Field {
+                field: f.name.clone(),
+                msg: format!("sv override expects number, found {}", new_v.type_name()),
+            })?,
+            Reader::Stu => match new_v {
+                Value::Text { text, .. } => text.clone(),
+                Value::Int(i) => i.to_string(),
+                other => {
+                    return Err(CodecError::Field {
+                        field: f.name.clone(),
+                        msg: format!("stu override expects text, found {}", other.type_name()),
+                    });
+                }
+            },
+            _ => String::new(),
+        };
+        let payload = if matches!(f.reader, Reader::Sv) {
+            encode_value_string(&plain)
+        } else {
+            plain
+        };
+        write_tu_string(w, &payload);
+    } else {
+        for bit in start_bit..end_bit {
+            w.write_bit(bit_at(orig_text, bit) != 0);
+        }
+    }
+    Ok(())
+}
+
+fn sv_number_text(v: &Value) -> Option<String> {
+    match v {
+        Value::Float(f) if f.is_finite() => Some(format!("{f}")),
+        Value::Int(i) => Some(i.to_string()),
+        Value::Bool(b) => Some(if *b { "1".into() } else { "0".into() }),
+        _ => None,
+    }
+}
+
+/// `TU`: `BS` char count + UTF-16LE code units (`write_le_u16` per unit).
+fn write_tu_string(w: &mut BitWriter, s: &str) {
+    let units: Vec<u16> = s.encode_utf16().collect();
+    write_bs(w, units.len() as i64);
+    for u in units {
+        w.write_le_u16(u);
+    }
 }
 
 /// Decode then re-encode, and compare the encoded bit stream with the source.
