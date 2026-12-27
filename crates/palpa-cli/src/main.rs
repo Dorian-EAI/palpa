@@ -299,8 +299,22 @@ enum SchemaCmd {
 
 fn default_schema_dir() -> PathBuf {
     if let Ok(d) = std::env::var("PALPA_SCHEMA_DIR") {
-        if !d.is_empty() {
+        if !d.is_empty() && std::path::Path::new(&d).exists() {
             return PathBuf::from(d);
+        }
+    }
+    if let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+    {
+        for candidate in [
+            exe_dir.join("schema/classes"),
+            exe_dir.join("../schema/classes"),
+            exe_dir.join("../Resources/schema/classes"),
+        ] {
+            if candidate.exists() {
+                return candidate;
+            }
         }
     }
     let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../schema/classes");

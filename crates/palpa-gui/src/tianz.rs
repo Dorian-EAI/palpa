@@ -61,14 +61,56 @@ impl TchObject {
     }
 }
 
-/// Schema registry location: `PALPA_SCHEMA_DIR`, else the workspace copy.
+/// Schema registry location: `PALPA_SCHEMA_DIR`, then app-bundle / portable
+/// locations relative to the executable, then the workspace copy.
 pub fn schema_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("PALPA_SCHEMA_DIR") {
-        if !dir.is_empty() {
+        if !dir.is_empty() && PathBuf::from(&dir).exists() {
             return PathBuf::from(dir);
         }
     }
+    let exe_candidates: Vec<PathBuf> = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .map(|dir| {
+            vec![
+                dir.join("../Resources/schema/classes"),
+                dir.join("schema/classes"),
+                dir.join("../schema/classes"),
+            ]
+        })
+        .unwrap_or_default();
+    for candidate in exe_candidates {
+        if candidate.exists() {
+            return candidate;
+        }
+    }
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../schema/classes")
+}
+
+/// Default drawing when launched without a file argument: bundled sample inside
+/// a `.app` (if shipped), then workspace sample if present, else `None` (empty).
+pub fn default_sample_dwg() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("PALPA_DEMO_DWG") {
+        if !p.is_empty() {
+            return Some(PathBuf::from(p));
+        }
+    }
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+    {
+        let bundled = dir.join("../Resources/samples/t1-src.dwg");
+        if bundled.exists() {
+            return Some(bundled);
+        }
+    }
+    let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../out/exp_space/t1-src.dwg");
+    if workspace.exists() {
+        return Some(workspace);
+    }
+    None
 }
 
 /// Decode every `TCH_*` record of the drawing.

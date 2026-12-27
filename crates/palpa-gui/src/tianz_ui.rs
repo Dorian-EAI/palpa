@@ -153,6 +153,7 @@ pub fn wired(command: &str) -> Option<WiredCommand> {
 }
 
 /// Backwards-compatible view: which dialog a command opens, if any.
+#[cfg(test)]
 pub fn implemented(command: &str) -> Option<DialogKind> {
     match wired(command)? {
         WiredCommand::Dialog(kind) => Some(kind),

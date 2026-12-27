@@ -38,8 +38,13 @@ struct PalpaWindow {
 }
 
 impl eframe::App for PalpaWindow {
-    // eframe 0.36 hands the app a ready `Ui` (no margin, no background): the
-    // editor draws its own canvas, status bar and command line into it.
+    /// Forward CADCraft's per-frame logic (close requests, fonts, theme,
+    /// shortcuts, dropped files) — layout is ours, so `ui` does not run
+    /// `editor.ui` (which would also draw CADCraft's Aphrody-purple chrome).
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.editor.logic(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         // CadApp re-installs its own font set on its first frame; on the next
@@ -60,8 +65,25 @@ impl eframe::App for PalpaWindow {
         self.left_panel(ui);
         self.right_panel(ui);
         self.command_bar(ui);
-        self.editor.ui(ui);
+        // Only the canvas: CADCraft's chrome (menus, tabs, status bar, dynamic
+        // input) paints with Aphrody-purple tokens and is not used here.
+        let lang = self.editor.language();
+        cadcraft_ui_egui::i18n::with_language(lang, || {
+            cadcraft_ui_egui::canvas::show(&mut self.editor, ui);
+        });
+        // `canvas::show` strokes the active model tile with `Tokens::accent`
+        // (Aphrody purple); paint a gold outer frame over it.
+        if let Some(rect) = self.editor.canvas.xf.map(|xf| xf.rect) {
+            ui.painter().rect_stroke(
+                rect,
+                0.0,
+                egui::Stroke::new(3.0, GOLD),
+                egui::StrokeKind::Outside,
+            );
+        }
 
+        self.canvas_click(&ctx);
+        self.draw_overlay(ui);
         let selected = self.selected;
         self.dialog_rect = tianz_ui::show_dialog(
             &ctx,
@@ -70,8 +92,6 @@ impl eframe::App for PalpaWindow {
             selected,
             &mut self.status,
         );
-        self.canvas_click(&ctx);
-        self.draw_overlay(&ctx);
         self.history_window(&ctx);
     }
 }
@@ -535,16 +555,16 @@ impl PalpaWindow {
     }
 
     /// Gold highlight for the selected object on the canvas.
-    fn draw_overlay(&self, ctx: &egui::Context) {
+    fn draw_overlay(&self, ui: &egui::Ui) {
         let Some(xf) = self.editor.canvas.xf else {
             return;
         };
         let Some(o) = self.selected.and_then(|i| self.objects.get(i)) else {
             return;
         };
-        let layer =
-            egui::LayerId::new(egui::Order::Foreground, egui::Id::new("palpa_tz_highlight"));
-        let painter = ctx.layer_painter(layer).with_clip_rect(xf.rect);
+        // Draw on the root canvas Ui layer (below parameter windows), so the
+        // selection marker never paints over a dialog.
+        let painter = ui.painter().with_clip_rect(xf.rect);
         let to_screen = |x: f64, y: f64| xf.to_screen(palpa_cad::geom::Vec2::new(x, y));
         if let Some(w) = &o.wall {
             let a = to_screen(w.start[0], w.start[1]);
@@ -625,7 +645,13 @@ fn kv(ui: &mut egui::Ui, key: &str, value: &str) {
 }
 
 fn main() -> eframe::Result<()> {
-    let path = std::env::args().nth(1).map(std::path::PathBuf::from);
+    // Positional arg 1 if it is a real file (macOS also passes `-psn_...`), else
+    // the bundled sample inside a `.app`, then the workspace sample.
+    let arg = std::env::args().nth(1).map(std::path::PathBuf::from);
+    let path = match arg.filter(|p| p.exists() || p.extension().is_some_and(|e| e == "dwg" || e == "dxf")) {
+        Some(p) if p.exists() => Some(p),
+        _ => tianz::default_sample_dwg(),
+    };
 
     let mut session = Session::empty();
     let mut objects = Vec::new();
@@ -677,6 +703,9 @@ fn main() -> eframe::Result<()> {
     editor.ui.show_palettes = false;
     editor.ui.show_toolbar = false;
     editor.ui.show_command_line = false;
+    editor.ui.show_status_bar = false;
+    editor.ui.show_file_tabs = false;
+    editor.ui.show_viewcube = false;
     // Chinese host UI (like AutoCAD 中文 + 天正): also makes CadApp install a
     // system CJK font for egui, which our Tianzheng panels need as well.
     editor.ui.interface_language = cadcraft_ui_egui::i18n::Preference::Chinese;
