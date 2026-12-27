@@ -25,6 +25,7 @@ pub struct TchObject {
 
 impl TchObject {
     /// Human-readable one-liner for the list.
+    #[allow(dead_code)]
     pub fn summary(&self) -> String {
         let mark = if self.verified { "" } else { "  (unverified)" };
         format!("{}{mark}", self.class)
@@ -114,7 +115,7 @@ pub fn load(path: &Path) -> Result<Vec<TchObject>, String> {
         }
 
         let (variant, verified, fields) = chosen.unwrap_or((None, false, BTreeMap::new()));
-        let wall = if body.class == "TCH_WALL" {
+        let wall = if matches!(body.class.as_str(), "TCH_WALL" | "TCH_CURTAIN_WALL") {
             fields
                 .get("blob_raw")
                 .and_then(|v| v.as_str())

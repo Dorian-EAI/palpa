@@ -129,3 +129,23 @@ python3 tools/arx/winres.py strings out/arx/sys24x64/tch_kerncmd.arx --json out/
 参数模型与字段语义现在**两侧闭合**：界面上的名字（左侧宽、墙高、门槛高）
 和二进制里的位置（`d1a8/d1b0`、`0x3d`、`sill`）对得上，不需要再猜。
 仍未闭合的只有**操作顺序**（先选墙再改、还是先设参数再画）与面板分组细节。
+
+## 七、Palpa GUI 交互层（按 REA 落地，2026-12-27）
+
+`palpa-gui` 不再展示 CADCraft 的通用 Drafting/Modeling 工具面板与原始字段表，改为按上面的 REA 还原天正交互：
+
+| 天正 REA（证据） | palpa-gui 中的实现 |
+|---|---|
+| 左侧工具面板 21 分类（`02-toolpanel-default.png`） | 左侧「天正建筑」折叠面板：设置 / 轴网柱子 / 墙体 / 门窗 / 房间屋顶 / 楼梯其他 / 立面 / 剖面 / 文字表格 / 尺寸标注 / 符号标注 / 图层控制 / 工具 / 图块图案 / 建筑防火 / 场地布置 / 三维建模 / 文件布图 / 其它 / 数据中心 / 帮助演示 |
+| `tchcmd.txt` / `commands.json` 428 条命令 | 内嵌 `crates/palpa-gui/assets/tch_commands.tsv`（分类 → 面板名称 → 命令别名），点未接入命令在面板底部提示「已登记于 REA 命令表，Palpa 只读未接入」 |
+| `03-draw-wall-dialog.png` 绘制墙体（墙体｜玻璃幕） | `TgWall` 参数框：左宽/右宽 + 30…360 预设列、墙宽（左+右）、墙高 3000、底高 0、材料 砖、用途 内墙、防火 A级；玻璃幕页签只列 TDbCurtainWall 已解字段 |
+| `04-opening-dialog.png` TOpening | `TOpening` 参数框：编号、类型（普通门/普通窗/电梯门/墙洞）、门宽 900、门高 2100、门槛高 0、距 300、个数 1、查表/收藏（未接入置灰） |
+| `05-column-dialog.png` 标准柱｜异形柱 | `TGColumn` 参数框：截面 矩形/圆形/多边、横向 600、纵向 600、柱高 3000、材料 钢筋砼、转角 0 |
+| `05-stair-dialog.png` 双跑楼梯 | `TRStair` 参数框：楼梯高度 3000、踏步总数 20、一跑 10、二跑 10、踏步高 150、踏步宽 270、梯间宽 2560、梯段宽 1230、井宽 100、休息平台 矩形、上楼位置 左/右/居中/自由 |
+| `06-properties-panel-wall.png` 特性：类型「墙」/ 数据：左侧宽、右侧宽 | 右侧「特性」面板：选中 `TCH_*` 后显示类型（墙/门/窗/柱/文字…）与数据组——`TCH_WALL` 起点/终点/墙长/左侧宽/右侧宽/墙高（`faces[0..1]`/`height`）；`TCH_OPENING` 类型/门宽/门高/门槛高/插入点/转角/洞口深（`width`/`height`/`insert_z`/`kind`/`rotation`/`depth`），圆形柱显示柱高 3000；完整 schema 字段折叠在「解码字段」 |
+
+参数框在打开时若右侧选中了同类对象会带入其解码值（如选中墙 → 左宽/右宽/墙高），并标明「来自选中墙 0x…」。
+
+边界（诚实标注）：**只读**。参数框里的数字可改但不写回 DWG；`查表/收藏`、玻璃幕/异形柱页签、其余 424 条命令均未接入执行。命令分类按 `tchcmd.txt` 顺序 + 截图 02 的 21 项对齐，尚未逐条在 Windows 面板上核对分组归属。
+
+复现/截图开关：`PALPA_GUI_SELECT=TCH_WALL PALPA_GUI_DIALOG=wall|opening|column|stair palpa-gui x.dwg` 启动即选中该类的首个对象并打开对应参数框（`wall`/`opening`/`column` 会带入对象值）。单元测试：`cargo test -p palpa-gui`（命令表 21 类 428 条、对话框默认值与 REA 截图一致、特性字段映射）。
