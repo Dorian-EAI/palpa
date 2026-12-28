@@ -1032,6 +1032,201 @@ pub fn connect_two_lines(
     ))
 }
 
+/// 调字基点 (TTextChangeAlign): re-anchor every selected TEXT to Left/Baseline
+/// and every MTEXT to BottomLeft at its bounding-box lower-left corner, so
+/// later edits share one base point. Returns changed count.
+pub fn normalize_text_base(
+    drawing: &mut Drawing,
+    mut cad_doc: Option<&mut acadrust::CadDocument>,
+    handles: &[u64],
+) -> Result<usize, String> {
+    let items = collect_texts(drawing, Some(handles));
+    if items.is_empty() {
+        return Err("选区里没有文字对象（TEXT / MTEXT）".into());
+    }
+    let mut n = 0;
+    for it in items {
+        let (x, y) = (it.bounds.min.x, it.bounds.min.y);
+        let is_mtext = it.kind == TextKind::MText;
+        let ok = if let Some(store) = drawing.space_mut(&Space::Model) {
+            let mut hit = false;
+            store.modify(Handle(it.handle), |e| match &mut e.kind {
+                EntityKind::Text(t) => {
+                    t.halign = doc::HAlign::Left;
+                    t.valign = doc::VAlign::Baseline;
+                    t.insert = Vec3::new(x, y, t.insert.z);
+                    t.align_pt = None;
+                    hit = true;
+                }
+                EntityKind::MText(t) => {
+                    t.attach = 7; // bottom-left
+                    t.insert = Vec3::new(x, y, t.insert.z);
+                    hit = true;
+                }
+                _ => {}
+            });
+            hit
+        } else {
+            false
+        };
+        if ok {
+            if let Some(doc) = cad_doc.as_deref_mut() {
+                writeback::patch_native_text_align(doc, it.handle, x, y, is_mtext);
+            }
+            n += 1;
+        }
+    }
+    if n == 0 {
+        return Err("选区里没有可调整的文字".into());
+    }
+    Ok(n)
+}
+
+fn seg_intersection_params(
+    a1: (f64, f64),
+    a2: (f64, f64),
+    b1: (f64, f64),
+    b2: (f64, f64),
+) -> Option<(f64, f64)> {
+    let (rx, ry) = (a2.0 - a1.0, a2.1 - a1.1);
+    let (sx, sy) = (b2.0 - b1.0, b2.1 - b1.1);
+    let den = rx * sy - ry * sx;
+    if den.abs() < 1e-12 {
+        return None;
+    }
+    let qpx = b1.0 - a1.0;
+    let qpy = b1.1 - a1.1;
+    let t = (qpx * sy - qpy * sx) / den;
+    let u = (qpx * ry - qpy * rx) / den;
+    let eps = 1e-9;
+    if t >= -eps && t <= 1.0 + eps && u >= -eps && u <= 1.0 + eps {
+        Some((t.clamp(0.0, 1.0), u.clamp(0.0, 1.0)))
+    } else {
+        None
+    }
+}
+
+/// 交点打断 (tlinebk): split every selected LINE at its interior intersections
+/// with the other selected lines. Original handle keeps the first piece; the
+/// rest are created with synced fresh handles in canvas and native document.
+/// Returns `(lines_split, new_segments)`.
+pub fn split_lines_at_intersections(
+    drawing: &mut Drawing,
+    mut cad_doc: Option<&mut acadrust::CadDocument>,
+    handles: &[u64],
+) -> Result<(usize, usize), String> {
+    struct L {
+        h: u64,
+        a: (f64, f64),
+        b: (f64, f64),
+        layer: String,
+    }
+    let mut lines: Vec<L> = Vec::new();
+    {
+        let store = drawing.space(&Space::Model).ok_or("模型空间不可用")?;
+        let mut seen = std::collections::HashSet::new();
+        for &h in handles {
+            if !seen.insert(h) {
+                continue;
+            }
+            if let Some(e) = store.get(Handle(h)) {
+                if let EntityKind::Line(l) = &e.kind {
+                    lines.push(L { h, a: (l.a.x, l.a.y), b: (l.b.x, l.b.y), layer: e.common.layer.clone() });
+                }
+            }
+        }
+    }
+    if lines.len() < 2 {
+        return Err(format!("交点打断需要至少 2 条直线（当前 {} 条）", lines.len()));
+    }
+    let eps = 1e-6;
+    let mut cuts: Vec<Vec<f64>> = vec![Vec::new(); lines.len()];
+    for i in 0..lines.len() {
+        for j in (i + 1)..lines.len() {
+            if let Some((t, u)) = seg_intersection_params(lines[i].a, lines[i].b, lines[j].a, lines[j].b) {
+                if t > eps && t < 1.0 - eps {
+                    cuts[i].push(t);
+                }
+                if u > eps && u < 1.0 - eps {
+                    cuts[j].push(u);
+                }
+            }
+        }
+    }
+    let mut split_lines = 0usize;
+    let mut new_segments = 0usize;
+    for (i, l) in lines.iter().enumerate() {
+        let mut ts = cuts[i].clone();
+        ts.sort_by(f64::total_cmp);
+        ts.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+        if ts.is_empty() {
+            continue;
+        }
+        let at = |t: f64| (l.a.0 + (l.b.0 - l.a.0) * t, l.a.1 + (l.b.1 - l.a.1) * t);
+        let mut pts = vec![l.a];
+        pts.extend(ts.iter().map(|&t| at(t)));
+        pts.push(l.b);
+        if let Some(store) = drawing.space_mut(&Space::Model) {
+            store.modify(Handle(l.h), |e| {
+                if let EntityKind::Line(ln) = &mut e.kind {
+                    ln.a = Vec3::new(pts[0].0, pts[0].1, ln.a.z);
+                    ln.b = Vec3::new(pts[1].0, pts[1].1, ln.b.z);
+                }
+            });
+        }
+        if let Some(doc) = cad_doc.as_deref_mut() {
+            writeback::set_native_line_points(doc, l.h, pts[0], pts[1]);
+        }
+        for k in 1..pts.len() - 1 {
+            add_line_synced(drawing, cad_doc.as_deref_mut(), &l.layer, pts[k], pts[k + 1]);
+            new_segments += 1;
+        }
+        split_lines += 1;
+    }
+    if split_lines == 0 {
+        return Err("所选直线之间没有内部交点，无需打断".into());
+    }
+    Ok((split_lines, new_segments))
+}
+
+/// 柱齐墙边: translation `(dx, dy)` for a column outline so that its nearest
+/// edge touches the wall face on the column's side of the wall axis.
+pub fn column_align_delta(
+    points: &[(f64, f64)],
+    center: (f64, f64),
+    wall_start: (f64, f64),
+    wall_end: (f64, f64),
+    faces: [f64; 2],
+) -> Option<(f64, f64)> {
+    if points.is_empty() {
+        return None;
+    }
+    let (dx, dy) = (wall_end.0 - wall_start.0, wall_end.1 - wall_start.1);
+    let len = dx.hypot(dy);
+    if len < 1.0 {
+        return None;
+    }
+    let (ux, uy) = (dx / len, dy / len);
+    let (nx, ny) = (-uy, ux);
+    let signed = (center.0 - wall_start.0) * nx + (center.1 - wall_start.1) * ny;
+    let rel: Vec<f64> = points
+        .iter()
+        .map(|p| (p.0 - center.0) * nx + (p.1 - center.1) * ny)
+        .collect();
+    let min_rel = rel.iter().cloned().fold(f64::INFINITY, f64::min);
+    let max_rel = rel.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    // On the +n side the column's nearest edge is its min-rel edge and must sit
+    // at +faces[0]; on the -n side the nearest edge is its max-rel edge at -faces[1].
+    let want_signed = if signed >= 0.0 {
+        faces[0].max(0.0) - min_rel
+    } else {
+        -faces[1].abs() - max_rel
+    };
+    let move_n = want_signed - signed;
+    let _ = (ux, uy);
+    Some((nx * move_n, ny * move_n))
+}
+
 /// 道路圆角 (filroad): fillet two selected LINEs with an arc of `radius`
 /// tangent to both. Both lines are trimmed/extended to the tangent points and
 /// the arc is emitted as short LINE segments on the first line's layer (canvas
@@ -1278,6 +1473,31 @@ mod tests {
         // too-large radius is refused, geometry untouched
         let bad = fillet_two_lines(&mut d, None, &[h1, h2], 999999.0);
         assert!(bad.is_err());
+    }
+
+    #[test]
+    fn text_base_tlinebk_and_column_align_helpers() {
+        let mut d = palpa_cad::new_drawing();
+        let h = text(&mut d, "T", 100.0, 100.0, 300.0, "BASE", 0.0);
+        let n = normalize_text_base(&mut d, None, &[h]).unwrap();
+        assert_eq!(n, 1);
+        let it = &collect_texts(&d, Some(&[h]))[0];
+        assert!((it.insert.0 - it.bounds.min.x).abs() < 1e-6);
+        assert!((it.insert.1 - it.bounds.min.y).abs() < 1e-6);
+
+        // two crossing lines: + and × → each split into 2 (1 new segment each)
+        let a = line(&mut d, "L", (0.0, 0.0), (100.0, 100.0));
+        let b = line(&mut d, "L", (0.0, 100.0), (100.0, 0.0));
+        let (split, added) = split_lines_at_intersections(&mut d, None, &[a, b]).unwrap();
+        assert_eq!((split, added), (2, 2));
+        assert_eq!(d.space(&Space::Model).unwrap().len(), 5, "1 text + 2 lines → 1 text + 4 sub-segments");
+
+        // column 400×400 centred at (1000, 500) right of a horizontal wall along y=0
+        // (wall starts at x=0 → axis y=0), faces +120/-120 → nearest edge (y=300) moves to y=120.
+        let pts = [(800.0, 300.0), (1200.0, 300.0), (1200.0, 700.0), (800.0, 700.0)];
+        let (dx, dy) = column_align_delta(&pts, (1000.0, 500.0), (0.0, 0.0), (4000.0, 0.0), [120.0, 120.0]).unwrap();
+        assert!(dx.abs() < 1e-6, "no x move: {dx}");
+        assert!((dy + 180.0).abs() < 1e-6, "moves down 180 to touch y=120: {dy}");
     }
 
     #[test]

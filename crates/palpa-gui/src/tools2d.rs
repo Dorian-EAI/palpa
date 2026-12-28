@@ -126,6 +126,43 @@ const F_WIND: &[FieldSpec] = &[
     fd("最大半径", "mm", 500.0, 10000.0, 100.0),
     fd("字高", "mm", 100.0, 1000.0, 50.0),
 ];
+const F_INDEX: &[FieldSpec] = &[fd("圆半径", "mm", 150.0, 2000.0, 50.0)];
+const F_PARTITION: &[FieldSpec] = &[
+    fd("隔断间距", "mm", 400.0, 3000.0, 50.0),
+    fd("隔断厚", "mm", 20.0, 200.0, 5.0),
+];
+const F_SHELF: &[FieldSpec] = &[fd("层高", "mm", 150.0, 1500.0, 50.0)];
+const F_PIPE: &[FieldSpec] = &[fd("管半径", "mm", 40.0, 400.0, 10.0)];
+const F_ELEVATOR: &[FieldSpec] = &[fd("门宽", "mm", 600.0, 2400.0, 50.0)];
+const F_STEPW: &[FieldSpec] = &[
+    fd("台阶宽", "mm", 500.0, 8000.0, 100.0),
+    fd("踏步宽", "mm", 150.0, 600.0, 10.0),
+];
+const F_RAMP2: &[FieldSpec] = &[
+    fd("坡道宽", "mm", 1000.0, 12000.0, 100.0),
+    fd("坡度", "%", 0.5, 20.0, 0.5),
+];
+const F_BALCONY: &[FieldSpec] = &[fd("阳台进深", "mm", 500.0, 4000.0, 100.0)];
+const F_ESCALATOR: &[FieldSpec] = &[
+    fd("梯宽", "mm", 600.0, 2400.0, 50.0),
+    fd("梯级距", "mm", 200.0, 800.0, 20.0),
+];
+const F_MAXIS: &[FieldSpec] = &[
+    fd("梯段宽", "mm", 800.0, 3000.0, 50.0),
+    fd("梯井宽", "mm", 0.0, 600.0, 20.0),
+    fd("踏步宽", "mm", 180.0, 400.0, 5.0),
+];
+const F_MULTI: &[FieldSpec] = &[
+    fd("梯段宽", "mm", 800.0, 3000.0, 50.0),
+    fd("踏步宽", "mm", 180.0, 400.0, 5.0),
+    fd("梯井宽", "mm", 0.0, 600.0, 20.0),
+    fd("跑数", "跑", 2.0, 4.0, 1.0),
+];
+const F_OUTLNA: &[FieldSpec] = &[fd("散水宽", "mm", 300.0, 3000.0, 50.0)];
+const F_LINEPAT: &[FieldSpec] = &[
+    fd("图案间距", "mm", 200.0, 4000.0, 50.0),
+    fd("图案半径", "mm", 30.0, 600.0, 10.0),
+];
 
 pub const TOOLS: &[ToolSpec] = &[
     // ── 剖面局部构件（分组 10）────────────────────────────────────────────
@@ -279,6 +316,112 @@ pub const TOOLS: &[ToolSpec] = &[
         alias: "TTreeNameLable", title: "树名标注", layer: L_TREE, clicks: 1,
         prompt: "点击树木位置（树名在参数框填写）", fields: F_TREE, defaults: [300.0, 0.0, 0.0, 0.0],
         text_label: Some("树名"), default_text: "香樟",
+    },
+    // ── 符号标注 / 房间 / 楼梯 / 图案（补全 G 类）─────────────────────────
+    ToolSpec {
+        alias: "TSECTINDEX", title: "剖切索引", layer: crate::symbols::LAYER_SYM, clicks: 1,
+        prompt: "点击剖切索引符号圆心（上下编号按「剖切号/索引号」填写，如 1/02）", fields: F_INDEX,
+        defaults: [400.0, 0.0, 0.0, 0.0], text_label: Some("剖切号/索引号"), default_text: "1/02",
+    },
+    ToolSpec {
+        alias: "TIndexDim", title: "索引图名", layer: crate::symbols::LAYER_SYM, clicks: 1,
+        prompt: "点击索引圈圆心（图名在参数框填写）", fields: F_INDEX,
+        defaults: [300.0, 0.0, 0.0, 0.0], text_label: Some("图名"), default_text: "节点详图",
+    },
+    ToolSpec {
+        alias: "TApart", title: "布置隔断", layer: "ROOM_FITOUT", clicks: 2,
+        prompt: "两点定隔断布置范围（隔断间距/厚取参数）", fields: F_PARTITION,
+        defaults: [900.0, 60.0, 0.0, 0.0], text_label: None, default_text: "",
+    },
+    ToolSpec {
+        alias: "TClap", title: "布置隔板", layer: "ROOM_FITOUT", clicks: 2,
+        prompt: "两点定隔板布置范围（层高取参数）", fields: F_SHELF, defaults: [350.0, 0.0, 0.0, 0.0],
+        text_label: None, default_text: "",
+    },
+    ToolSpec {
+        alias: "TStrm", title: "加雨水管", layer: L_SITE, clicks: 1,
+        prompt: "点击雨水管位置", fields: F_PIPE, defaults: [120.0, 0.0, 0.0, 0.0],
+        text_label: None, default_text: "",
+    },
+    ToolSpec {
+        alias: "TRoofOutLet", title: "屋面排水", layer: L_SITE, clicks: 2,
+        prompt: "两点定屋面矩形范围（生成屋脊线与坡向箭头）", fields: &[], defaults: [0.0; 4],
+        text_label: None, default_text: "",
+    },
+    ToolSpec {
+        alias: "TElevator", title: "电梯", layer: "STAIR", clicks: 2,
+        prompt: "两点定电梯井矩形范围（门宽取参数）", fields: F_ELEVATOR, defaults: [900.0, 0.0, 0.0, 0.0],
+        text_label: None, default_text: "",
+    },
+    ToolSpec {
+        alias: "TStep", title: "台阶", layer: "STAIR", clicks: 2,
+        prompt: "两点定台阶起点→行进方向（台阶宽/踏步宽取参数）", fields: F_STEPW,
+        defaults: [1500.0, 300.0, 0.0, 0.0], text_label: None, default_text: "",
+    },
+    ToolSpec {
+        alias: "TAscent", title: "坡道", layer: L_ROAD, clicks: 2,
+        prompt: "两点定坡道起点→终点（坡道宽/坡度取参数）", fields: F_RAMP2,
+        defaults: [3000.0, 8.0, 0.0, 0.0], text_label: None, default_text: "",
+    },
+    ToolSpec {
+        alias: "TBalcony", title: "阳台", layer: "STAIR", clicks: 2,
+        prompt: "两点定阳台长度边（进深取参数）", fields: F_BALCONY, defaults: [1200.0, 0.0, 0.0, 0.0],
+        text_label: None, default_text: "",
+    },
+    ToolSpec {
+        alias: "tdrawautostair", title: "自动扶梯", layer: "STAIR", clicks: 2,
+        prompt: "两点定自动扶梯方向/长度（梯宽/梯级距取参数）", fields: F_ESCALATOR,
+        defaults: [1200.0, 400.0, 0.0, 0.0], text_label: None, default_text: "",
+    },
+    ToolSpec {
+        alias: "TDrawParallelStair", title: "双分平行", layer: "STAIR", clicks: 2,
+        prompt: "两点定双分平行楼梯方向/长度（梯段宽/梯井/踏步宽取参数）", fields: F_MAXIS,
+        defaults: [1650.0, 100.0, 270.0, 0.0], text_label: None, default_text: "",
+    },
+    ToolSpec {
+        alias: "TDrawDoubleMulStair", title: "双分三跑", layer: "STAIR", clicks: 2,
+        prompt: "两点定双分三跑楼梯方向/长度（梯段宽/梯井/踏步宽取参数）", fields: F_MAXIS,
+        defaults: [1200.0, 100.0, 270.0, 0.0], text_label: None, default_text: "",
+    },
+    ToolSpec {
+        alias: "TDrawScissorsStair", title: "交叉楼梯", layer: "STAIR", clicks: 2,
+        prompt: "两点定交叉楼梯矩形范围", fields: F_MAXIS,
+        defaults: [1500.0, 100.0, 270.0, 0.0], text_label: None, default_text: "",
+    },
+    ToolSpec {
+        alias: "TDrawCrossStair", title: "剪刀楼梯", layer: "STAIR", clicks: 2,
+        prompt: "两点定剪刀楼梯矩形范围", fields: F_MAXIS,
+        defaults: [1500.0, 100.0, 270.0, 0.0], text_label: None, default_text: "",
+    },
+    ToolSpec {
+        alias: "TDrawCornerStair", title: "双分转角", layer: "STAIR", clicks: 3,
+        prompt: "依次点【起点】【转角点】【终点】定 L 形转角楼梯", fields: F_MAXIS,
+        defaults: [1200.0, 100.0, 270.0, 0.0], text_label: None, default_text: "",
+    },
+    ToolSpec {
+        alias: "TDrawTriangleStair", title: "三角楼梯", layer: "STAIR", clicks: 3,
+        prompt: "依次点三点定三角形楼梯范围", fields: F_MAXIS,
+        defaults: [1000.0, 100.0, 270.0, 0.0], text_label: None, default_text: "",
+    },
+    ToolSpec {
+        alias: "TMultiStair", title: "多跑楼梯", layer: "STAIR", clicks: 2,
+        prompt: "两点定多跑楼梯方向/长度（梯段宽/踏步宽/梯井/跑数取参数）", fields: F_MULTI,
+        defaults: [1200.0, 270.0, 100.0, 3.0], text_label: None, default_text: "",
+    },
+    ToolSpec {
+        alias: "TOutlna", title: "散水", layer: L_SITE, clicks: 2,
+        prompt: "两点定建筑外墙矩形范围（散水宽取参数）", fields: F_OUTLNA,
+        defaults: [800.0, 0.0, 0.0, 0.0], text_label: None, default_text: "",
+    },
+    ToolSpec {
+        alias: "TLinePattern", title: "线图案", layer: L_SITE, clicks: 2,
+        prompt: "两点定线图案路径（图案间距/半径取参数）", fields: F_LINEPAT,
+        defaults: [600.0, 120.0, 0.0, 0.0], text_label: None, default_text: "",
+    },
+    ToolSpec {
+        alias: "THandRail", title: "添加扶手", layer: "STAIR", clicks: 2,
+        prompt: "两点定扶手走向（平面双线扶手 + 端立柱）", fields: F_RAIL,
+        defaults: [900.0, 900.0, 0.0, 0.0], text_label: None, default_text: "",
     },
 ];
 
@@ -943,6 +1086,432 @@ pub fn generate(
                 let labels = ["用地红线", "停车位", "乔木", "标高符号"];
                 text(&mut out, layer, a[0] + 1800.0, y - 130.0, 320.0, &format!("{}. {}", i + 1, labels[i]));
             }
+        }
+        "TSECTINDEX" => {
+            let r = p.nums[0].clamp(150.0, 2000.0);
+            out.push((layer.to_string(), Prim::Circle(a[0], a[1], r)));
+            line(&mut out, layer, [a[0] - r, a[1]], [a[0] + r, a[1]]);
+            let txt = p.text.trim();
+            let (top, bottom) = match txt.split_once('/') {
+                Some((t, b)) => (t.trim(), b.trim()),
+                None => (if txt.is_empty() { "1" } else { txt }, "01"),
+            };
+            center_text(&mut out, layer, a[0], a[1] + r * 0.30, r * 0.62, top);
+            center_text(&mut out, layer, a[0], a[1] - r * 0.34, r * 0.55, bottom);
+            line(&mut out, layer, [a[0] - r, a[1]], [a[0] - r * 3.2, a[1]]);
+        }
+        "TIndexDim" => {
+            let r = p.nums[0].clamp(150.0, 2000.0);
+            out.push((layer.to_string(), Prim::Circle(a[0], a[1], r)));
+            line(&mut out, layer, [a[0] + r, a[1]], [a[0] + r * 6.0, a[1]]);
+            line(&mut out, layer, [a[0] - r * 0.7, a[1] - r * 0.7], [a[0] + r * 0.7, a[1] + r * 0.7]);
+            let title = if p.text.trim().is_empty() { "节点详图" } else { p.text.trim() };
+            text(&mut out, layer, a[0] + r * 1.25, a[1] + r * 0.35, r * 0.85, title);
+        }
+        "TApart" => {
+            if (b[0] - a[0]).abs() < 100.0 || (b[1] - a[1]).abs() < 100.0 {
+                return Err("隔断范围过小".into());
+            }
+            let sp = p.nums[0].clamp(400.0, 3000.0);
+            let th = p.nums[1].clamp(20.0, 200.0);
+            let lo = [a[0].min(b[0]), a[1].min(b[1])];
+            let hi = [a[0].max(b[0]), a[1].max(b[1])];
+            rect(&mut out, layer, lo, hi);
+            let mut x = lo[0] + sp;
+            while x < hi[0] - sp * 0.5 {
+                line(&mut out, layer, [x - th / 2.0, lo[1]], [x - th / 2.0, hi[1]]);
+                line(&mut out, layer, [x + th / 2.0, lo[1]], [x + th / 2.0, hi[1]]);
+                x += sp;
+            }
+            center_text(&mut out, layer, (lo[0] + hi[0]) / 2.0, lo[1] - 320.0, 240.0, &format!("隔断 @{:.0} 厚{:.0}", sp, th));
+        }
+        "TClap" => {
+            if (b[0] - a[0]).abs() < 100.0 || (b[1] - a[1]).abs() < 100.0 {
+                return Err("隔板范围过小".into());
+            }
+            let sh = p.nums[0].clamp(150.0, 1500.0);
+            let lo = [a[0].min(b[0]), a[1].min(b[1])];
+            let hi = [a[0].max(b[0]), a[1].max(b[1])];
+            rect(&mut out, layer, lo, hi);
+            let mut y = lo[1] + sh;
+            while y < hi[1] - 1.0 {
+                line(&mut out, layer, [lo[0], y], [hi[0], y]);
+                y += sh;
+            }
+            center_text(&mut out, layer, (lo[0] + hi[0]) / 2.0, lo[1] - 320.0, 240.0, &format!("隔板 层高{:.0}", sh));
+        }
+        "TStrm" => {
+            let r = p.nums[0].clamp(40.0, 400.0);
+            out.push((layer.to_string(), Prim::Circle(a[0], a[1], r)));
+            out.push((layer.to_string(), Prim::Circle(a[0], a[1], r * 0.55)));
+            line(&mut out, layer, [a[0] + r * 0.7071, a[1] + r * 0.7071], [a[0] + r * 3.2, a[1] + r * 3.2]);
+            line(&mut out, layer, [a[0] + r * 3.2, a[1] + r * 3.2], [a[0] + r * 8.0, a[1] + r * 3.2]);
+            text(&mut out, layer, a[0] + r * 3.5, a[1] + r * 3.5, r * 1.3, "雨水管");
+        }
+        "TRoofOutLet" => {
+            if (b[0] - a[0]).abs() < 200.0 || (b[1] - a[1]).abs() < 200.0 {
+                return Err("屋面范围过小".into());
+            }
+            let lo = [a[0].min(b[0]), a[1].min(b[1])];
+            let hi = [a[0].max(b[0]), a[1].max(b[1])];
+            rect(&mut out, layer, lo, hi);
+            let (w, h) = (hi[0] - lo[0], hi[1] - lo[1]);
+            let cx = (lo[0] + hi[0]) / 2.0;
+            let cy = (lo[1] + hi[1]) / 2.0;
+            let chevron = |out: &mut Vec<(String, Prim)>, tip: [f64; 2], back: [f64; 2]| {
+                let dx = back[0] - tip[0];
+                let dy = back[1] - tip[1];
+                let l = dx.hypot(dy).max(1.0);
+                let nx = -dy / l;
+                let ny = dx / l;
+                let k = l * 0.18;
+                let base = [tip[0] + dx * 0.3, tip[1] + dy * 0.3];
+                line(out, layer, tip, [base[0] + nx * k, base[1] + ny * k]);
+                line(out, layer, tip, [base[0] - nx * k, base[1] - ny * k]);
+                line(out, layer, base, back);
+            };
+            if w >= h {
+                line(&mut out, layer, [lo[0], cy], [hi[0], cy]);
+                for fx in [0.25, 0.75] {
+                    let x = lo[0] + w * fx;
+                    chevron(&mut out, [x, cy + h * 0.36], [x, cy]);
+                    chevron(&mut out, [x, cy - h * 0.36], [x, cy]);
+                }
+                text(&mut out, layer, lo[0] + 200.0, cy + 220.0, 240.0, "i=2%");
+            } else {
+                line(&mut out, layer, [cx, lo[1]], [cx, hi[1]]);
+                for fy in [0.25, 0.75] {
+                    let y = lo[1] + h * fy;
+                    chevron(&mut out, [cx + w * 0.36, y], [cx, y]);
+                    chevron(&mut out, [cx - w * 0.36, y], [cx, y]);
+                }
+                text(&mut out, layer, cx + 220.0, lo[1] + 200.0, 240.0, "i=2%");
+            }
+        }
+        "TElevator" => {
+            if (b[0] - a[0]).abs() < 300.0 || (b[1] - a[1]).abs() < 300.0 {
+                return Err("电梯井范围过小".into());
+            }
+            let lo = [a[0].min(b[0]), a[1].min(b[1])];
+            let hi = [a[0].max(b[0]), a[1].max(b[1])];
+            let door = p.nums[0].clamp(600.0, (hi[0] - lo[0]) * 0.8);
+            let cx = (lo[0] + hi[0]) / 2.0;
+            // outline with a door gap on the bottom edge
+            line(&mut out, layer, [lo[0], lo[1]], [(cx - door / 2.0).max(lo[0]), lo[1]]);
+            line(&mut out, layer, [(cx + door / 2.0).min(hi[0]), lo[1]], [hi[0], lo[1]]);
+            line(&mut out, layer, [hi[0], lo[1]], [hi[0], hi[1]]);
+            line(&mut out, layer, [hi[0], hi[1]], [lo[0], hi[1]]);
+            line(&mut out, layer, [lo[0], hi[1]], [lo[0], lo[1]]);
+            line(&mut out, layer, lo, hi);
+            line(&mut out, layer, [lo[0], hi[1]], [hi[0], lo[1]]);
+            center_text(&mut out, layer, cx, (lo[1] + hi[1]) / 2.0, 280.0, "电梯");
+        }
+        "TStep" => {
+            let (ux, uy, nx, ny, len) = frame(a, b)?;
+            let w = p.nums[0].clamp(500.0, 8000.0);
+            let tread = p.nums[1].clamp(150.0, 600.0);
+            let n = (len / tread).round().clamp(1.0, 60.0) as usize;
+            let a1 = [a[0] + nx * w, a[1] + ny * w];
+            let b1 = [b[0] + nx * w, b[1] + ny * w];
+            line(&mut out, layer, a, b);
+            line(&mut out, layer, a1, b1);
+            line(&mut out, layer, a, a1);
+            line(&mut out, layer, b, b1);
+            for i in 1..n {
+                let s = len * i as f64 / n as f64;
+                line(&mut out, layer, [a[0] + ux * s, a[1] + uy * s], [a[0] + ux * s + nx * w, a[1] + uy * s + ny * w]);
+            }
+            let mid0 = [a[0] + ux * len * 0.2 + nx * w * 0.5, a[1] + uy * len * 0.2 + ny * w * 0.5];
+            let mid1 = [a[0] + ux * len * 0.8 + nx * w * 0.5, a[1] + uy * len * 0.8 + ny * w * 0.5];
+            line(&mut out, layer, mid0, mid1);
+            let hk = (w * 0.1).max(80.0);
+            line(&mut out, layer, mid1, [mid1[0] - ux * hk + nx * hk * 0.6, mid1[1] - uy * hk + ny * hk * 0.6]);
+            line(&mut out, layer, mid1, [mid1[0] - ux * hk - nx * hk * 0.6, mid1[1] - uy * hk - ny * hk * 0.6]);
+            text(&mut out, layer, mid0[0] + nx * 120.0, mid0[1] + ny * 120.0, 240.0, &format!("{}级 踏步{:.0}", n, tread));
+        }
+        "TAscent" => {
+            let (ux, uy, nx, ny, len) = frame(a, b)?;
+            let w = p.nums[0].clamp(1000.0, 12000.0);
+            let slope = p.nums[1].clamp(0.5, 20.0);
+            let half = w / 2.0;
+            for side in [-half, half] {
+                line(&mut out, layer, [a[0] + nx * side, a[1] + ny * side], [b[0] + nx * side, b[1] + ny * side]);
+            }
+            line(&mut out, layer, [a[0] + nx * half, a[1] + ny * half], [a[0] - nx * half, a[1] - ny * half]);
+            line(&mut out, layer, [b[0] + nx * half, b[1] + ny * half], [b[0] - nx * half, b[1] - ny * half]);
+            let tip = [a[0] + ux * len * 0.85, a[1] + uy * len * 0.85];
+            line(&mut out, layer, [a[0] + ux * len * 0.15, a[1] + uy * len * 0.15], tip);
+            let hk = (w * 0.15).min(len * 0.08).max(80.0);
+            line(&mut out, layer, tip, [tip[0] - ux * hk + nx * hk * 0.6, tip[1] - uy * hk + ny * hk * 0.6]);
+            line(&mut out, layer, tip, [tip[0] - ux * hk - nx * hk * 0.6, tip[1] - uy * hk - ny * hk * 0.6]);
+            let mid = [a[0] + ux * len * 0.5 + nx * 320.0, a[1] + uy * len * 0.5 + ny * 320.0];
+            text(&mut out, layer, mid[0], mid[1], 250.0, &format!("坡道 i={:.1}%", slope));
+        }
+        "TBalcony" => {
+            let (ux, uy, nx, ny, len) = frame(a, b)?;
+            let d = p.nums[0].clamp(500.0, 4000.0);
+            let p1 = [a[0] + nx * d, a[1] + ny * d];
+            let p2 = [b[0] + nx * d, b[1] + ny * d];
+            line(&mut out, layer, a, b);
+            line(&mut out, layer, a, p1);
+            line(&mut out, layer, b, p2);
+            line(&mut out, layer, p1, p2);
+            let rail = 80.0;
+            line(&mut out, layer, [p1[0] - nx * rail, p1[1] - ny * rail], [p2[0] - nx * rail, p2[1] - ny * rail]);
+            line(&mut out, layer, a, [a[0] + nx * rail, a[1] + ny * rail]);
+            line(&mut out, layer, b, [b[0] + nx * rail, b[1] + ny * rail]);
+            center_text(&mut out, layer, (a[0] + b[0]) / 2.0 + nx * d * 0.5, (a[1] + b[1]) / 2.0 + ny * d * 0.5, 240.0, "阳台");
+            let _ = (ux, uy, len);
+        }
+        "tdrawautostair" => {
+            let (ux, uy, nx, ny, len) = frame(a, b)?;
+            let w = p.nums[0].clamp(600.0, 2400.0);
+            let step = p.nums[1].clamp(200.0, 800.0);
+            let half = w / 2.0;
+            for side in [-half, half] {
+                line(&mut out, layer, [a[0] + nx * side, a[1] + ny * side], [b[0] + nx * side, b[1] + ny * side]);
+            }
+            line(&mut out, layer, [a[0] + nx * half, a[1] + ny * half], [a[0] - nx * half, a[1] - ny * half]);
+            line(&mut out, layer, [b[0] + nx * half, b[1] + ny * half], [b[0] - nx * half, b[1] - ny * half]);
+            let inner = half * 0.72;
+            for side in [-inner, 0.0, inner] {
+                line(&mut out, layer, [a[0] + nx * side, a[1] + ny * side], [b[0] + nx * side, b[1] + ny * side]);
+            }
+            let mut s = step;
+            while s < len - 1.0 {
+                line(
+                    &mut out,
+                    layer,
+                    [a[0] + ux * s + nx * inner, a[1] + uy * s + ny * inner],
+                    [a[0] + ux * s - nx * inner, a[1] + uy * s - ny * inner],
+                );
+                s += step;
+            }
+            let mid0 = [a[0] + ux * len * 0.25 + nx * 250.0, a[1] + uy * len * 0.25 + ny * 250.0];
+            let mid1 = [a[0] + ux * len * 0.75 + nx * 250.0, a[1] + uy * len * 0.75 + ny * 250.0];
+            line(&mut out, layer, mid0, mid1);
+            let hk = 180.0;
+            line(&mut out, layer, mid1, [mid1[0] - ux * hk + nx * hk * 0.6, mid1[1] - uy * hk + ny * hk * 0.6]);
+            line(&mut out, layer, mid1, [mid1[0] - ux * hk - nx * hk * 0.6, mid1[1] - uy * hk - ny * hk * 0.6]);
+            text(&mut out, layer, a[0] + ux * len * 0.5 - nx * (half + 300.0), a[1] + uy * len * 0.5 - ny * (half + 300.0), 240.0, "自动扶梯");
+        }
+        "TDrawParallelStair" | "TDrawDoubleMulStair" | "TMultiStair" => {
+            let (ux, uy, nx, ny, len) = frame(a, b)?;
+            let (w, gap, tread) = if spec.alias == "TMultiStair" {
+                (p.nums[0], p.nums[2], p.nums[1])
+            } else {
+                (p.nums[0], p.nums[1], p.nums[2])
+            };
+            let w = w.clamp(800.0, 3000.0);
+            let gap = gap.clamp(0.0, 600.0);
+            let tread = tread.clamp(180.0, 400.0);
+            let bands = match spec.alias {
+                "TDrawParallelStair" => 2usize,
+                "TDrawDoubleMulStair" => 3usize,
+                _ => p.nums[3].round().clamp(2.0, 4.0) as usize,
+            };
+            for i in 0..bands {
+                let o0 = i as f64 * (w + gap);
+                let o1 = o0 + w;
+                let s0 = [a[0] + nx * o0, a[1] + ny * o0];
+                let s1 = [b[0] + nx * o0, b[1] + ny * o0];
+                let t0 = [a[0] + nx * o1, a[1] + ny * o1];
+                let t1 = [b[0] + nx * o1, b[1] + ny * o1];
+                line(&mut out, layer, s0, s1);
+                line(&mut out, layer, t0, t1);
+                line(&mut out, layer, s0, t0);
+                line(&mut out, layer, s1, t1);
+                let mut s = tread;
+                while s < len - 1.0 {
+                    line(
+                        &mut out,
+                        layer,
+                        [a[0] + ux * s + nx * o0, a[1] + uy * s + ny * o0],
+                        [a[0] + ux * s + nx * o1, a[1] + uy * s + ny * o1],
+                    );
+                    s += tread;
+                }
+                // arrow direction alternates per flight
+                let fwd = i % 2 == 0;
+                let (p0, p1) = if fwd {
+                    (0.2, 0.8)
+                } else {
+                    (0.8, 0.2)
+                };
+                let m0 = [a[0] + ux * len * p0 + nx * (o0 + w * 0.5), a[1] + uy * len * p0 + ny * (o0 + w * 0.5)];
+                let m1 = [a[0] + ux * len * p1 + nx * (o0 + w * 0.5), a[1] + uy * len * p1 + ny * (o0 + w * 0.5)];
+                line(&mut out, layer, m0, m1);
+                let dir = if fwd { 1.0 } else { -1.0 };
+                let hk = (w * 0.12).max(80.0);
+                line(&mut out, layer, m1, [m1[0] - ux * hk * dir + nx * hk * 0.6, m1[1] - uy * hk * dir + ny * hk * 0.6]);
+                line(&mut out, layer, m1, [m1[0] - ux * hk * dir - nx * hk * 0.6, m1[1] - uy * hk * dir - ny * hk * 0.6]);
+            }
+            text(
+                &mut out,
+                layer,
+                a[0] + ux * len * 0.5 + nx * (bands as f64 * (w + gap) + 300.0),
+                a[1] + uy * len * 0.5 + ny * (bands as f64 * (w + gap) + 300.0),
+                240.0,
+                &format!("{}跑 宽{:.0} 步宽{:.0}", bands, w, tread),
+            );
+        }
+        "TDrawScissorsStair" | "TDrawCrossStair" => {
+            if (b[0] - a[0]).abs() < 300.0 || (b[1] - a[1]).abs() < 300.0 {
+                return Err("交叉/剪刀楼梯范围过小".into());
+            }
+            let lo = [a[0].min(b[0]), a[1].min(b[1])];
+            let hi = [a[0].max(b[0]), a[1].max(b[1])];
+            let w = p.nums[0].clamp(600.0, 3000.0);
+            let tread = p.nums[2].clamp(180.0, 400.0);
+            rect(&mut out, layer, lo, hi);
+            for (p0, p1) in [(lo, hi), ([lo[0], hi[1]], [hi[0], lo[1]])] {
+                let dx = p1[0] - p0[0];
+                let dy = p1[1] - p0[1];
+                let l = dx.hypot(dy);
+                let (nx, ny) = (-dy / l, dx / l);
+                let half = w.min((hi[0] - lo[0]).min(hi[1] - lo[1]) * 0.18) / 2.0;
+                let e0 = [p0[0] + nx * half, p0[1] + ny * half];
+                let e1 = [p1[0] + nx * half, p1[1] + ny * half];
+                let f0 = [p0[0] - nx * half, p0[1] - ny * half];
+                let f1 = [p1[0] - nx * half, p1[1] - ny * half];
+                line(&mut out, layer, e0, e1);
+                line(&mut out, layer, f0, f1);
+                line(&mut out, layer, e0, f0);
+                line(&mut out, layer, e1, f1);
+                let mut s = tread;
+                while s < l - 1.0 {
+                    let q = [p0[0] + dx * s / l, p0[1] + dy * s / l];
+                    line(&mut out, layer, [q[0] + nx * half, q[1] + ny * half], [q[0] - nx * half, q[1] - ny * half]);
+                    s += tread;
+                }
+            }
+            let label = if spec.alias == "TDrawCrossStair" { "剪刀楼梯" } else { "交叉楼梯" };
+            center_text(&mut out, layer, (lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, 260.0, label);
+        }
+        "TDrawCornerStair" => {
+            let (ux, uy, nx, ny, len1) = frame(a, b)?;
+            let (vx, vy, mx, my, len2) = frame(b, c)?;
+            let w = p.nums[0].clamp(600.0, 3000.0);
+            let tread = p.nums[2].clamp(180.0, 400.0);
+            // flight 1 band a→b
+            for side in [0.0, w] {
+                line(&mut out, layer, [a[0] + nx * side, a[1] + ny * side], [b[0] + nx * side, b[1] + ny * side]);
+            }
+            line(&mut out, layer, a, [a[0] + nx * w, a[1] + ny * w]);
+            let mut s = tread;
+            while s < len1 - 1.0 {
+                line(
+                    &mut out,
+                    layer,
+                    [a[0] + ux * s, a[1] + uy * s],
+                    [a[0] + ux * s + nx * w, a[1] + uy * s + ny * w],
+                );
+                s += tread;
+            }
+            // corner landing square
+            let cs = 0.0..=0.0;
+            let _ = cs;
+            let land = [[b[0] + nx * w, b[1] + ny * w], [b[0] + mx * w, b[1] + my * w]];
+            line(&mut out, layer, land[0], land[1]);
+            line(&mut out, layer, b, land[0]);
+            line(&mut out, layer, b, land[1]);
+            // flight 2 band b→c
+            for side in [0.0, w] {
+                line(&mut out, layer, [b[0] + mx * side, b[1] + my * side], [c[0] + mx * side, c[1] + my * side]);
+            }
+            line(&mut out, layer, c, [c[0] + mx * w, c[1] + my * w]);
+            let mut s = tread;
+            while s < len2 - 1.0 {
+                line(
+                    &mut out,
+                    layer,
+                    [b[0] + vx * s, b[1] + vy * s],
+                    [b[0] + vx * s + mx * w, b[1] + vy * s + my * w],
+                );
+                s += tread;
+            }
+            text(&mut out, layer, a[0], a[1] - 350.0, 240.0, &format!("转角楼梯 宽{:.0}", w));
+        }
+        "TDrawTriangleStair" => {
+            let edges = [(a, b), (b, c), (c, a)];
+            let w = p.nums[0].clamp(400.0, 2000.0);
+            let tread = p.nums[2].clamp(180.0, 400.0);
+            let gx = (a[0] + b[0] + c[0]) / 3.0;
+            let gy = (a[1] + b[1] + c[1]) / 3.0;
+            line(&mut out, layer, a, b);
+            line(&mut out, layer, b, c);
+            line(&mut out, layer, c, a);
+            for (p0, p1) in edges {
+                let dx = p1[0] - p0[0];
+                let dy = p1[1] - p0[1];
+                let l = dx.hypot(dy);
+                if l < 200.0 {
+                    continue;
+                }
+                // inward normal: towards centroid
+                let (nx, ny) = (-dy / l, dx / l);
+                let mx = (p0[0] + p1[0]) / 2.0;
+                let my = (p0[1] + p1[1]) / 2.0;
+                let sgn = if (gx - mx) * nx + (gy - my) * ny >= 0.0 { 1.0 } else { -1.0 };
+                let (nx, ny) = (nx * sgn, ny * sgn);
+                line(&mut out, layer, [p0[0] + nx * w, p0[1] + ny * w], [p1[0] + nx * w, p1[1] + ny * w]);
+                let mut s = tread;
+                while s < l - 1.0 {
+                    let q = [p0[0] + dx * s / l, p0[1] + dy * s / l];
+                    line(&mut out, layer, q, [q[0] + nx * w.min(l * 0.25), q[1] + ny * w.min(l * 0.25)]);
+                    s += tread;
+                }
+            }
+            center_text(&mut out, layer, gx, gy, 240.0, "三角楼梯");
+        }
+        "TOutlna" => {
+            if (b[0] - a[0]).abs() < 300.0 || (b[1] - a[1]).abs() < 300.0 {
+                return Err("散水范围过小".into());
+            }
+            let w = p.nums[0].clamp(300.0, 3000.0);
+            let lo = [a[0].min(b[0]), a[1].min(b[1])];
+            let hi = [a[0].max(b[0]), a[1].max(b[1])];
+            rect(&mut out, layer, lo, hi);
+            let alo = [lo[0] - w, lo[1] - w];
+            let ahi = [hi[0] + w, hi[1] + w];
+            line(&mut out, layer, alo, [ahi[0], alo[1]]);
+            line(&mut out, layer, [ahi[0], alo[1]], ahi);
+            line(&mut out, layer, ahi, [alo[0], ahi[1]]);
+            line(&mut out, layer, [alo[0], ahi[1]], alo);
+            // corner diagonals
+            line(&mut out, layer, lo, alo);
+            line(&mut out, layer, [hi[0], lo[1]], [ahi[0], alo[1]]);
+            line(&mut out, layer, hi, ahi);
+            line(&mut out, layer, [lo[0], hi[1]], [alo[0], ahi[1]]);
+            center_text(&mut out, layer, (lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, 240.0, &format!("散水 宽{:.0}", w));
+        }
+        "TLinePattern" => {
+            let (ux, uy, _nx, _ny, len) = frame(a, b)?;
+            let sp = p.nums[0].clamp(200.0, 4000.0);
+            let r = p.nums[1].clamp(30.0, 600.0);
+            line(&mut out, layer, a, b);
+            let mut s = sp * 0.5;
+            let mut guard = 0;
+            while s < len && guard < 1000 {
+                guard += 1;
+                out.push((layer.to_string(), Prim::Circle(a[0] + ux * s, a[1] + uy * s, r)));
+                s += sp;
+            }
+        }
+        "THandRail" => {
+            let (ux, uy, nx, ny, len) = frame(a, b)?;
+            let h = p.nums[0].clamp(300.0, 1500.0);
+            let sp = p.nums[1].clamp(200.0, 2000.0);
+            let off = 80.0;
+            line(&mut out, layer, [a[0] + nx * off, a[1] + ny * off], [b[0] + nx * off, b[1] + ny * off]);
+            line(&mut out, layer, [a[0] + nx * off * 2.0, a[1] + ny * off * 2.0], [b[0] + nx * off * 2.0, b[1] + ny * off * 2.0]);
+            let mut s = 0.0;
+            while s <= len + 1.0 {
+                let base = [a[0] + ux * s, a[1] + uy * s];
+                line(&mut out, layer, base, [base[0] + nx * off * 2.0, base[1] + ny * off * 2.0]);
+                s += sp;
+            }
+            let _ = h;
         }
         other => return Err(format!("未实现的工具生成器：{other}")),
     }

@@ -349,6 +349,10 @@ pub enum LayerCmd {
     OffSelected,
     FreezeSelected,
     ThawSelected,
+    /// 冻结其它：冻结除选中对象所在层以外的全部图层。
+    FreezeOthers,
+    /// 锁定其它：锁定除选中对象所在层以外的全部图层。
+    LockOthers,
 }
 
 pub fn apply_layer_cmd(
@@ -363,6 +367,17 @@ pub fn apply_layer_cmd(
                 .filter(|s| !s.is_empty())
                 .ok_or("先选中一个对象（用于确定目标图层）")?;
             vec![name.to_string()]
+        }
+        LayerCmd::FreezeOthers | LayerCmd::LockOthers => {
+            let keep = selected_layer
+                .filter(|s| !s.is_empty())
+                .ok_or("先选中一个对象（用于确定要保留的图层）")?;
+            drawing
+                .layers
+                .iter()
+                .filter(|l| !l.name.eq_ignore_ascii_case(keep) && l.name != "0" && l.name != "Defpoints")
+                .map(|l| l.name.clone())
+                .collect::<Vec<String>>()
         }
         LayerCmd::AllOn | LayerCmd::Restore => drawing
             .layers
@@ -383,6 +398,8 @@ pub fn apply_layer_cmd(
                 LayerCmd::OffSelected => l.on = false,
                 LayerCmd::FreezeSelected => l.frozen = true,
                 LayerCmd::ThawSelected => l.frozen = false,
+                LayerCmd::FreezeOthers => l.frozen = true,
+                LayerCmd::LockOthers => l.locked = true,
             }
             count += 1;
         }
@@ -399,6 +416,8 @@ pub fn apply_layer_cmd(
                     LayerCmd::OffSelected => l.flags.off = true,
                     LayerCmd::FreezeSelected => l.flags.frozen = true,
                     LayerCmd::ThawSelected => l.flags.frozen = false,
+                    LayerCmd::FreezeOthers => l.flags.frozen = true,
+                    LayerCmd::LockOthers => l.flags.locked = true,
                 }
             }
         }

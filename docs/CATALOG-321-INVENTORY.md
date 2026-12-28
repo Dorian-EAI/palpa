@@ -1,17 +1,17 @@
 # Palpa 目录条目盘点与接入进度（428 总表）
 
-> 更新：2026-12-28 第二轮盘点（4c9a21a 首轮盘点后的「都干」接入批次）。数据源：`crates/palpa-gui/assets/tch_commands.tsv`（428 条）、`out/arx/gui/*.dialogs.json`（215 对话框）、`out/arx/classes.tsv`（106 个 TDb 类）、`schema/classes/*.toml`（36 份 schema）、`cadcraft-engine 1.4.7` 注册表（386 条命令）。机器可读明细：`docs/CATALOG-321-INVENTORY.tsv`；未接入判定表：`crates/palpa-gui/src/triage.rs`（测试锁死与目录/wired/forward 的划分）。
+> 更新：2026-12-28 第三轮（第二轮 7921056 后又接 37 条）。数据源：`crates/palpa-gui/assets/tch_commands.tsv`（428 条）、`out/arx/gui/*.dialogs.json`（215 对话框）、`out/arx/classes.tsv`（106 个 TDb 类）、`schema/classes/*.toml`（36 份 schema）、`cadcraft-engine 1.4.7` 注册表（386 条命令）。机器可读明细：`docs/CATALOG-321-INVENTORY.tsv`；未接入判定表：`crates/palpa-gui/src/triage.rs`（测试锁死与目录/wired/forward 的划分）。
 
 ## 一、428 条总表当前切分
 
 | 层 | 唯一别名 | 目录条目 | 说明 |
 |---|---:|---:|---|
-| ▌ 原生/参数/2D 工具接入（`tianz_ui::wired`） | 105 | 105 | 参数框、原生位流写回、符号/轴网、2D 工具、场地统计/编号等 |
+| ▌ 原生/参数/2D 工具接入（`tianz_ui::wired`） | 142 | 142 | 参数框、原生位流写回、符号/轴网、2D 工具、场地统计/编号等 |
 | ↗ 基础 CAD 等价转发（`forward.rs`） | 76 | 78 | 含本轮新增 10 条（TQuickDim/TArrow 各重复两次） |
-| ○ 仍未接入（`triage.rs`） | 244 | 245 | 244 个唯一别名（`Tclip` 在立面与工具各出现一次） |
-| **合计** | **425** | **428** | 105 + 76 + 244 = 425；105 + 78 + 245 = 428 |
+| ○ 仍未接入（`triage.rs`） | 207 | 208 | 207 个唯一别名（`Tclip` 在立面与工具各出现一次） |
+| **合计** | **425** | **428** | 142 + 76 + 207 = 425；142 + 78 + 208 = 428 |
 
-与首轮盘点（321 未接入 / 107 可执行）相比：**本轮把 76 个未接入唯一别名变成可执行，可执行条目 107 → 183**（原生/工具 105 + 转发 78）。
+与首轮盘点（321 未接入 / 107 可执行）相比：累计把 113 个未接入唯一别名变成可执行，**可执行条目 107 → 220**（原生/工具 142 + 转发 78）；未接入 321 → 208 条目（207 唯一别名）。
 
 ## 二、本轮从盘点转执行（76 条唯一别名）
 ### 2.1 `F` 可转发 10 条 — 已全部加进 `forward.rs`
@@ -33,18 +33,26 @@
 
 诚实边界：以上 59 条都是**标准 CAD 图元/文字/普通块级读写**，不是天正原生参数化对象；界面提示与本文均标注「标准几何 / 非原生」。`TextConv` 是 TEXT↔MTEXT 而非 TCH_TEXT；箭头/窗等为简化标准图元；风玫瑰为 8 向折线；车位统计按编号文字计数。
 
+### 2.4 第三轮（继续干完）再接入 37 条：G 25 + N1 4 + 图层 2 + U 6
+
+- **U 界面/配置/帮助 6 条（U 桶清空）**：`TPScale`（比例分母数值弹窗，会话比例 1:N）、`TCustomize`/`TSetWinLab`/`TCurTips`/`TAbout`/`TReportBug` 信息窗，如实说明当前能力边界（不假装打开原天正对话框）；
+- **图层其它 2 条**：`TFreezeOtherLayer`/`TLockOtherLayer`——保留选中对象所在层，冻结/锁定其余全部图层（跳过 0/Defpoints），画布与待保存 DWG 图层标志同步；
+- **文字/选择集/场地 G 5 条**：`TTextChangeAlign` 调字基点（TEXT→左/基线、MTEXT→左下，锚到外接框左下，原生同步）；`tlinebk` 交点打断（所选直线在内部交点处分裂，原句柄留首段、新段同句柄双写）；`TSeOutline` 搜索轮廓（所选图元外接框凸包 → `PALPA_OUTLINE`，标注非布尔并外轮廓）；`TProjectArea` 住宅面积表（TCH_SPACE 实算汇总 → `PALPA_TABLE`）；`TRoflna` 搜屋顶线（墙轴线凸包 → `ROOF`）；
+- **取点工具 G 20 条 + N1 1 条（`tools2d` 共 51 个工具）**：符号 `TSECTINDEX`/`TIndexDim`；房间配建 `TApart`/`TClap`/`TStrm`/`TRoofOutLet`；楼梯/构件 `/TElevator`/`TStep`/`TAscent`/`TBalcony`/`tdrawautostair`/`TDrawParallelStair`/`TDrawDoubleMulStair`/`TDrawScissorsStair`/`TDrawCrossStair`/`TDrawCornerStair`/`TDrawTriangleStair`/`TMultiStair`/`TOutlna`/`TLinePattern`（均为两点或三点取点的标准几何简化平面，非原生楼梯/屋顶对象）；`THandRail` 添加扶手（平面双线扶手+立柱，标准几何，N1 但非原生 `TCH_HANDRAIL`）；
+- **原生 N1 3 条**：`TFillOpening` 门窗填墙（移除选中 `TCH_OPENING` 原生记录+叠加几何，墙双线保留即填洞）；`TWall2Curve` 平行生线（读 `TCH_WALL` 两/侧面宽 `faces`，偏移出头 600mm 写入 `PALPA_AUX`）；`TAlignColu` 柱齐墙边（选 `TCH_COLUMN`，计算到最近 `TCH_WALL` 面线的平移量，移动 `o*_pt*` 轮廓点后 `patch_custom_entity` 自校验写回）。
+
 ## 三、判定桶定义与当前计数（剩余条目）
 
 | 桶 | 名称 | 当前唯一别名 | 首轮 | 判定标准（可操作） |
 |---|---|---:|---:|---|
 | `F` | 可转发（未接） | 0 | 10 | 命令在 cadcraft-engine 1.4.7 注册表里存在且带可交互的 CommandSpec，语义只到基础 CAD 等价 |
-| `N1` | 原生可做 | 32 | 39 | 目标 TCH_* 类在 schema/classes/ 有 status=confirmed 且 main+text 双闭合的 schema（或已在现有 writeback 通道内） |
+| `N1` | 原生可做 | 28 | 39 | 目标 TCH_* 类在 schema/classes/ 有 status=confirmed 且 main+text 双闭合的 schema（或已在现有 writeback 通道内） |
 | `N2` | 原生待逆 | 29 | 29 | ARX 类已在 out/arx/classes.tsv 定位，但 schema 未闭合或关键字段语义未做样本实证 |
-| `G` | 普通几何/文字可做 | 76 | 135 | 不需要 TCH 原生对象即可用 Drawing/Text/Line 表数据完成，界面标注非原生 |
+| `G` | 普通几何/文字可做 | 49 | 135 | 不需要 TCH 原生对象即可用 Drawing/Text/Line 表数据完成，界面标注非原生 |
 | `K` | 需三维/投影/实体内核 | 61 | 61 | 命令产出三维几何/三维显示/漫游渲染，或依赖三维建筑模型正投影/剖切，二维底座做只能是假图 |
 | `L` | 需专有库/规范/外部模块 | 40 | 40 | 依赖外部文件/库、规范表、独立可执行程序、文档格式或联网服务 |
-| `U` | 界面/配置/帮助 | 6 | 6 | 只读写会话/界面状态或展示信息，不产生绘图数据 |
-| **合计** | | **244** | **320** | 剩余条目口径 245（`Tclip` 计两次，G） |
+| `U` | 界面/配置/帮助 | 0 | 6 | 只读写会话/界面状态或展示信息，不产生绘图数据 |
+| **合计** | | **207** | **320** | 剩余条目口径 208（`Tclip` 计两次，G） |
 
 说明：`F` 桶保留在枚举里作为口径（当前 0 条，10 条已全部转发）；`N1`/`N2` 的分界是证据状态而不是难度。
 
@@ -52,41 +60,32 @@
 
 | 分类 | 可转发 | 原生可做 | 原生待逆 | 几何可做 | 三维内核 | 库/外部 | 界面配置 | 合计 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 设置 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 2 |
-| 轴网柱子 | 0 | 1 | 0 | 12 | 0 | 0 | 0 | 13 |
-| 墙体 | 0 | 8 | 3 | 3 | 6 | 0 | 0 | 20 |
-| 门窗 | 0 | 4 | 12 | 2 | 0 | 4 | 1 | 23 |
-| 房间屋顶 | 0 | 2 | 0 | 7 | 5 | 1 | 0 | 15 |
-| 楼梯其他 | 0 | 1 | 2 | 16 | 0 | 0 | 0 | 19 |
+| 轴网柱子 | 0 | 0 | 0 | 12 | 0 | 0 | 0 | 12 |
+| 墙体 | 0 | 7 | 3 | 3 | 6 | 0 | 0 | 19 |
+| 门窗 | 0 | 3 | 12 | 2 | 0 | 4 | 0 | 21 |
+| 房间屋顶 | 0 | 2 | 0 | 1 | 5 | 1 | 0 | 9 |
+| 楼梯其他 | 0 | 0 | 2 | 3 | 0 | 0 | 0 | 5 |
 | 立面 | 0 | 0 | 0 | 1 | 5 | 3 | 0 | 9 |
 | 剖面 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 2 |
-| 文字表格 | 0 | 0 | 1 | 2 | 0 | 7 | 0 | 10 |
+| 文字表格 | 0 | 0 | 1 | 1 | 0 | 7 | 0 | 9 |
 | 尺寸标注 | 0 | 15 | 0 | 0 | 0 | 0 | 0 | 15 |
-| 符号标注 | 0 | 0 | 3 | 4 | 0 | 0 | 0 | 7 |
-| 图层控制 | 0 | 0 | 0 | 2 | 0 | 1 | 0 | 3 |
-| 工具 | 0 | 0 | 0 | 10 | 12 | 2 | 0 | 24 |
-| 图块图案 | 0 | 1 | 6 | 12 | 0 | 3 | 0 | 22 |
+| 符号标注 | 0 | 0 | 3 | 2 | 0 | 0 | 0 | 5 |
+| 图层控制 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 1 |
+| 工具 | 0 | 0 | 0 | 8 | 12 | 2 | 0 | 22 |
+| 图块图案 | 0 | 1 | 6 | 11 | 0 | 3 | 0 | 21 |
 | 建筑防火 | 0 | 0 | 1 | 0 | 0 | 7 | 0 | 8 |
 | 场地布置 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 1 |
 | 三维建模 | 0 | 0 | 0 | 0 | 31 | 0 | 0 | 31 |
 | 文件布图 | 0 | 0 | 0 | 5 | 0 | 7 | 0 | 12 |
 | 其它 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 1 |
 | 数据中心 | 0 | 0 | 0 | 0 | 0 | 5 | 0 | 5 |
-| 帮助演示 | 0 | 0 | 0 | 0 | 0 | 0 | 3 | 3 |
-| **合计** | 0 | 32 | 29 | 77 | 61 | 40 | 6 | 245 |
+| **合计** | 0 | 28 | 29 | 50 | 61 | 40 | 0 | 208 |
 
-## 五、剩余 245 条逐分类清单（245 条目 / 244 唯一别名）
+## 五、剩余 208 条逐分类清单（208 条目 / 207 唯一别名）
 
 每行：面板名称 `别名` — 桶 — 原因 / 依据。
 
-### 设置（2 条）
-
-| 面板名称 | 别名 | 桶 | 说明 | 依据 |
-|---|---|---|---|---|
-| 当前比例 | `TPScale` | U 界面/配置/帮助 | 会话标注比例设置（改 Palpa 会话状态与默认字高，不生成图元） | — |
-| 自定义 | `TCustomize` | U 界面/配置/帮助 | 工具条/界面自定义（对话框 5185 天正自定义、6100 定制天正工具条） | 对话框 5185/6100 |
-
-### 轴网柱子（13 条）
+### 轴网柱子（12 条）
 
 | 面板名称 | 别名 | 桶 | 说明 | 依据 |
 |---|---|---|---|---|
@@ -101,10 +100,9 @@
 | 轴改线型 | `TAxisDote` | G 普通几何/文字可做 | 把轴线图层/图元线型改为点划线（改线型属性） | — |
 | 一轴多号 | `TMutiLabel` | G 普通几何/文字可做 | 一轴多号：同一轴线生成多个轴号圈文字 | — |
 | 主附转换 | `TChAxisNo` | G 普通几何/文字可做 | 主轴号↔附轴号样式转换（文字/圈图元） | — |
-| 柱齐墙边 | `TAlignColu` | N1 原生可做 | 柱齐墙边：按相邻 TCH_WALL 边线平移 TCH_COLUMN 插入点并写回 | TCH_COLUMN.v9 + TCH_WALL.v9 |
 | 轴号组合 | `TLabelMerge` | G 普通几何/文字可做 | 轴号组合：多轴号合成组合标签（普通文字/圆圈排版） | — |
 
-### 墙体（20 条）
+### 墙体（19 条）
 
 | 面板名称 | 别名 | 桶 | 说明 | 依据 |
 |---|---|---|---|---|
@@ -125,11 +123,10 @@
 | 墙体造型 | `TAddPatch` | K 需三维/投影/实体内核 | 墙体造型：TDbWallPatch 三维墙面补丁对象 | TDbWallPatch |
 | 墙齐屋顶 | `TWallAlignroof` | K 需三维/投影/实体内核 | 墙齐屋顶：需三维屋顶求交并裁齐墙顶 | — |
 | 更新造型 | `TAUpdPatch` | K 需三维/投影/实体内核 | 更新造型：重算 TDbWallPatch 三维补丁 | TDbWallPatch |
-| 平行生线 | `TWall2Curve` | N1 原生可做 | 平行生线：读 TCH_WALL 两侧宽偏移生成平行线普通图元 | TCH_WALL.v9 d190/d198 |
 | 幕墙转换 | `TConvertCurtain` | N1 原生可做 | 幕墙转换：TCH_CURTAIN_WALL.v9 schema 已闭合，可克隆/重建为幕墙原生实例 | TCH_CURTAIN_WALL.v9; TDbCurtainWall |
 | 墙端封口 | `TChWallTerm` | N2 原生待逆 | 墙端封口：墙端封口标志位在 blob/v9 中未定位（已证实字段仅轴线/转角/墙高） | TCH_WALL blob 85 字节 |
 
-### 门窗（23 条）
+### 门窗（21 条）
 
 | 面板名称 | 别名 | 桶 | 说明 | 依据 |
 |---|---|---|---|---|
@@ -151,53 +148,31 @@
 | 窗棂映射 | `TMapWinFrame` | N2 原生待逆 | 窗棂映射：同窗棂展开，依赖未闭合的门窗子结构 | — |
 | 门窗原型 | `TOpTem` | L 需专有库/规范/外部模块 | 门窗原型：常用门窗库管理（外部门窗库/对话框 40250） | 对话框 40250 |
 | 门窗入库 | `TWin2Lib` | L 需专有库/规范/外部模块 | 门窗入库：写入外部门窗构件库 | 对话框 40250 |
-| 编号设置 | `TSetWinLab` | U 界面/配置/帮助 | 编号设置：门窗编号格式/规则（会话配置，不生成图元） | — |
 | 门窗归整 | `TWDRegul` | N2 原生待逆 | 门窗归整：归整编号/位置（对话框 5209），依赖编号字符串与位置字段语义（未实证） | 对话框 5209 |
-| 门窗填墙 | `TFillOpening` | N1 原生可做 | 门窗填墙：删除/填实 TCH_OPENING 处墙体（删原生实例+面线修补） | TCH_OPENING.v9; TCH_WALL.v9 |
 | 编号翻转 | `TMirWinText` | N2 原生待逆 | 编号翻转：编号文字侧别翻转，依赖 s198/pt180 字段语义（未实证） | TCH_OPENING.v9 s198/pt180（未实证） |
 | 门 窗 库 | `TOpeningLib` | L 需专有库/规范/外部模块 | 门窗库：门窗构件库浏览器（外部库文件） | 对话框 40250 |
 
-### 房间屋顶（15 条）
+### 房间屋顶（9 条）
 
 | 面板名称 | 别名 | 桶 | 说明 | 依据 |
 |---|---|---|---|---|
 | 公摊面积 | `TShareArea` | N1 原生可做 | 公摊面积：TCH_SPACE.v9 房间编号/名称/面积已闭合，可分摊并写回原生字段 | TCH_SPACE.v9; TDbSpace |
-| 住宅面积 | `TProjectArea` | G 普通几何/文字可做 | 住宅面积：读 TCH_SPACE 汇总套内/公摊出普通线+文字表（对话框 5195） | TCH_SPACE.v9; 对话框 5195 |
 | 加踢脚线 | `TKickBoard` | G 普通几何/文字可做 | 加踢脚线：沿 TCH_SPACE 边界多边形内偏移生成踢脚线图元 | TCH_SPACE.v9 poly1b0 |
 | 布置洁具 | `TSan` | L 需专有库/规范/外部模块 | 布置洁具：卫生间洁具图块库构件+布置规则（外部图库） | — |
-| 布置隔断 | `TApart` | G 普通几何/文字可做 | 布置隔断：按房间内隔断布置生成隔断双线/图元（普通几何） | — |
-| 布置隔板 | `TClap` | G 普通几何/文字可做 | 布置隔板：搁板/隔板布置生成普通图元 | — |
-| 搜屋顶线 | `TRoflna` | G 普通几何/文字可做 | 搜屋顶线：从外墙轮廓搜索闭合屋顶边线（二维轮廓算法） | — |
 | 任意坡顶 | `TSlopeRoof` | K 需三维/投影/实体内核 | 任意坡顶：三维屋顶对象 TDbSlopeRoof（对话框 151） | TDbSlopeRoof; 对话框 151 |
 | 人字坡顶 | `TDualSlopeRoof` | K 需三维/投影/实体内核 | 人字坡顶：三维屋顶 TDbDualSlopeRoof（对话框 5105） | TDbDualSlopeRoof; 对话框 5105 |
 | 矩形屋顶 | `TRectRoof` | K 需三维/投影/实体内核 | 矩形屋顶：三维屋顶对象（TDbMountRoof 等） | TDbMountRoof |
 | 攒尖屋顶 | `TCuspRoof` | K 需三维/投影/实体内核 | 攒尖屋顶：三维屋顶 TDbCuspRoof（对话框 5107） | TDbCuspRoof; 对话框 5107 |
 | 加老虎窗 | `TDormer` | K 需三维/投影/实体内核 | 加老虎窗：三维屋顶构件 TDbDormer | TDbDormer |
-| 加雨水管 | `TStrm` | G 普通几何/文字可做 | 加雨水管：沿建筑/屋顶轮廓放置雨水管普通图元 | — |
-| 屋面排水 | `TRoofOutLet` | G 普通几何/文字可做 | 屋面排水：屋面分水线/坡向箭头普通图元（对话框 40395） | 对话框 40395 |
 | 房间分格 | `TDevideRoom` | N1 原生可做 | 房间分格：拆分并改写 TCH_SPACE 边界多边形 poly1b0 写回原生对象 | TCH_SPACE.v9 poly1b0 |
 
-### 楼梯其他（19 条）
+### 楼梯其他（5 条）
 
 | 面板名称 | 别名 | 桶 | 说明 | 依据 |
 |---|---|---|---|---|
 | 圆弧梯段 | `TAStair` | G 普通几何/文字可做 | 圆弧梯段：扇形踏步平面几何普通图元（TDbArcStair schema 未闭合） | TDbArcStair; 对话框 5119 |
 | 任意梯段 | `TCStair` | G 普通几何/文字可做 | 任意梯段：任意折线梯段平面几何普通图元（对话框 5015） | 对话框 5015 |
-| 添加扶手 | `THandRail` | N1 原生可做 | 添加扶手：TCH_HANDRAIL schema 已闭合，沿梯段/平台生成原生扶手或几何 | TCH_HANDRAIL; TDbHandRail |
 | 连接扶手 | `TLinkHand` | G 普通几何/文字可做 | 连接扶手：扶手线段延长求交连接（普通几何） | — |
-| 多跑楼梯 | `TMultiStair` | G 普通几何/文字可做 | 多跑楼梯：多段梯段+平台平面几何普通图元（非原生 TDbMultiStair） | TDbMultiStair |
-| 电梯 | `TElevator` | G 普通几何/文字可做 | 电梯：井道/轿厢平面图元（矩形+线+文字符号） | — |
-| 自动扶梯 | `tdrawautostair` | G 普通几何/文字可做 | 自动扶梯：平面符号生成（对话框 5145，普通图元） | TDbAutoStair; 对话框 5145 |
-| 双分平行 | `TDrawParallelStair` | G 普通几何/文字可做 | 双分平行楼梯：平面几何普通图元（TDbParallelStair 未闭合） | TDbParallelStair |
-| 双分转角 | `TDrawCornerStair` | G 普通几何/文字可做 | 双分转角楼梯：平面几何普通图元（TDbCornerStair 未闭合） | TDbCornerStair |
-| 双分三跑 | `TDrawDoubleMulStair` | G 普通几何/文字可做 | 双分三跑楼梯：平面几何普通图元（TDbDoubleMulStair 未闭合） | TDbDoubleMulStair |
-| 交叉楼梯 | `TDrawScissorsStair` | G 普通几何/文字可做 | 交叉楼梯：平面几何普通图元（TDbScissorsStair 未闭合） | TDbScissorsStair |
-| 剪刀楼梯 | `TDrawCrossStair` | G 普通几何/文字可做 | 剪刀楼梯：平面几何普通图元（TDbCrossStair 未闭合） | TDbCrossStair |
-| 三角楼梯 | `TDrawTriangleStair` | G 普通几何/文字可做 | 三角楼梯：平面几何普通图元（TDbTriangleStair 未闭合） | TDbTriangleStair |
-| 阳台 | `TBalcony` | G 普通几何/文字可做 | 阳台：栏板+地面平面几何普通图元（对话框 5011/5117） | TDbBalcony; 对话框 5011/5117 |
-| 台阶 | `TStep` | G 普通几何/文字可做 | 台阶：踏步线平面几何普通图元（对话框 5009/5116） | TDbStep; 对话框 5009/5116 |
-| 坡道 | `TAscent` | G 普通几何/文字可做 | 坡道：坡道平面图元（对话框 5017/5120） | TDbAscent; 对话框 5017/5120 |
-| 散水 | `TOutlna` | G 普通几何/文字可做 | 散水：沿建筑外轮廓偏移生成散水线普通图元（对话框 5091） | TDbApron; 对话框 5091 |
 | 踏步切换 | `TStepStoneSwitch` | N2 原生待逆 | 踏步切换：原生楼梯开关字段 u1a0/u1a1/u1a2 语义未实证（不知哪个是踏步） | TCH_RECTSTAIR u1a0..u1a2 未证实 |
 | 栏板切换 | `TRailingSwitch` | N2 原生待逆 | 栏板切换：原生楼梯栏杆/栏板开关字段未实证 | TCH_RECTSTAIR 未证实 |
 
@@ -222,13 +197,12 @@
 | 建筑剖面 | `TBudSect` | K 需三维/投影/实体内核 | 建筑剖面：从三维建筑模型剖切投影生成（TDbSection 等） | — |
 | 构件剖面 | `TObjSect` | K 需三维/投影/实体内核 | 构件剖面：三维构件剖切投影 | — |
 
-### 文字表格（10 条）
+### 文字表格（9 条）
 
 | 面板名称 | 别名 | 桶 | 说明 | 依据 |
 |---|---|---|---|---|
 | 合并表格 | `TMergeSheet` | N2 原生待逆 | 合并表格：天正表格为原生 TDbSheet（schema 未闭合）；CADCraft 无整表合并命令 | TDbSheet |
 | 专业词库 | `TWordLib` | L 需专有库/规范/外部模块 | 专业词库：外部词库文件 usr_vocable.txt 管理 | usr_vocable.txt |
-| 调字基点 | `TTextChangeAlign` | G 普通几何/文字可做 | 调字基点：调整文字对齐基点/插入点（普通属性） | — |
 | 属字转换 | `TTextAtrExc` | G 普通几何/文字可做 | 属字转换：块属性↔文字互转（普通图元/属性读写） | — |
 | 转出Word | `Sheet2Word` | L 需专有库/规范/外部模块 | 转出 Word：需生成 .docx 排版文档（外部格式） | — |
 | 读入Word | `Word2Sheet` | L 需专有库/规范/外部模块 | 读入 Word：需解析 .docx 并转表格（外部格式） | — |
@@ -257,27 +231,23 @@
 | 定位标注 | `TDimLoc` | N1 原生可做 | 定位标注：TCH_DIMENSION2 关联点列表 list1b0 与文字表已闭合（定位样式设置另有 ini 文件） | TCH_DIMENSION2.v9 list1b0 |
 | 合并标注 | `TMergemovedim` | N1 原生可做 | 合并标注：合并相邻 TCH_DIMENSION2 并写回原生数据 | TCH_DIMENSION2.v9 |
 
-### 符号标注（7 条）
+### 符号标注（5 条）
 
 | 面板名称 | 别名 | 桶 | 说明 | 依据 |
 |---|---|---|---|---|
 | 设坐标系 | `wordcoord` | G 普通几何/文字可做 | 设坐标系：设置本图坐标基准/原点方向（会话状态，类比轻量 UCS；CADCraft 无 UCS 命令） | — |
 | 坐标检查 | `TCheckCoord` | G 普通几何/文字可做 | 坐标检查：按设定坐标系校验坐标标注值并标错（文字解析+坐标计算） | — |
-| 剖切索引 | `TSECTINDEX` | G 普通几何/文字可做 | 剖切索引：剖切号+索引号组合符号（普通图元，同第七版符号生成器） | — |
-| 索引图名 | `TIndexDim` | G 普通几何/文字可做 | 索引图名：索引圈+图名文字（普通图元，同第七版 TIndexPointer） | — |
 | 作法标注 | `TComposing` | N2 原生待逆 | 作法标注：原生 TDbSymbComposing 对象（schema 未闭合）；可用普通引线+文字近似 | TDbSymbComposing |
 | 加引注点 | `TAddLeaderPt` | N2 原生待逆 | 加引注点：多引线/引注为原生 TDbSymbMultiLeader（schema 未闭合） | TDbSymbMultiLeader |
 | 删引注点 | `TDelLeaderPt` | N2 原生待逆 | 删引注点：同 TDbSymbMultiLeader（schema 未闭合） | TDbSymbMultiLeader |
 
-### 图层控制（3 条）
+### 图层控制（1 条）
 
 | 面板名称 | 别名 | 桶 | 说明 | 依据 |
 |---|---|---|---|---|
-| 冻结其它 | `TFreezeOtherLayer` | G 普通几何/文字可做 | 冻结其它：冻结除选中对象所在层外所有层（复用已有图层标志读写，改 Drawing+cad_doc） | — |
-| 锁定其它 | `TLockOtherLayer` | G 普通几何/文字可做 | 锁定其它：锁定除选中对象所在层外所有层（复用已有图层标志读写） | — |
 | 图层转换 | `TLayerConvert` | L 需专有库/规范/外部模块 | 图层转换：天正图层标准映射（对话框 5097/5096，需图层标准配置库） | 对话框 5097/5096 |
 
-### 工具（24 条）
+### 工具（22 条）
 
 | 面板名称 | 别名 | 桶 | 说明 | 依据 |
 |---|---|---|---|---|
@@ -300,13 +270,11 @@
 | 材质管理 | `TMatMan` | K 需三维/投影/实体内核 | 材质管理：三维材质库管理 | — |
 | 简单渲染 | `TQuickRender` | K 需三维/投影/实体内核 | 简单渲染：三维渲染出图 | — |
 | 布尔运算 | `TPolyBool` | K 需三维/投影/实体内核 | 布尔运算：三维实体布尔（CADCraft 仅二维 region 布尔，不等价） | TDbPolyMesh/TDbRegion |
-| 交点打断 | `tlinebk` | G 普通几何/文字可做 | 交点打断：在交点处打断直线/多段线（二维求交算法，非原生） | — |
 | 虚实变换 | `TChDash` | G 普通几何/文字可做 | 虚实变换：切换选定图元线型（实线/虚线，改图元线型属性） | — |
-| 搜索轮廓 | `TSeOutline` | G 普通几何/文字可做 | 搜索轮廓：由所选闭合图元搜索外轮廓生成多段线（二维轮廓算法；CADCraft BOUNDARY 为内点拾取，语义不同） | — |
 | 图形裁剪 | `Tclip` | G 普通几何/文字可做 | 图形裁剪：二维图元按闭合边界裁剪（求交+拆分/多边形裁剪算法，非原生） | — |
 | 图形切割 | `TCutDrawing` | G 普通几何/文字可做 | 图形切割：沿切割线拆分/裁剪图元（二维几何切割） | — |
 
-### 图块图案（22 条）
+### 图块图案（21 条）
 
 | 面板名称 | 别名 | 桶 | 说明 | 依据 |
 |---|---|---|---|---|
@@ -328,7 +296,6 @@
 | 单元累加 | `TSumCellDigit` | N2 原生待逆 | 单元累加：天正表格 TDbSheet 数值累加（schema 未闭合） | TDbSheet |
 | 单元合并 | `TCellMerge` | N2 原生待逆 | 单元合并：天正表格 TDbSheet 合并（schema 未闭合；CADCraft table.merge 无交互命令行且只认 CADCraft TABLE） | TDbSheet |
 | 撤销合并 | `TDelMerge` | N2 原生待逆 | 撤销合并：天正表格 TDbSheet 撤销合并（schema 未闭合） | TDbSheet |
-| 线图案 | `TLinePattern` | G 普通几何/文字可做 | 线图案：沿路径重复排列线型图案图元（2D 参数化生成；对话框 5032） | 对话框 5032 |
 | 图块标注 | `tblockdim` | G 普通几何/文字可做 | 图块标注：对图块参照自动标注尺寸/编号（普通图元） | — |
 | 改块基点 | `TBlkBasePt` | G 普通几何/文字可做 | 改块基点：修改块定义基点并平移块内图元（块表操作；CADCraft BASE 是图纸基点，不等价） | — |
 | 块内次序 | `TEntOrderInBlk` | G 普通几何/文字可做 | 块内次序：调整块定义内图元绘制次序（改块内句柄顺序，普通块表操作） | — |
@@ -421,17 +388,9 @@
 | BIM导出 | `TGetXML` | L 需专有库/规范/外部模块 | BIM 导出：专有 BIM/XML 数据交换格式导出 | — |
 | BIM导入 | `TIMPORTXML` | L 需专有库/规范/外部模块 | BIM 导入：专有 BIM/XML 数据交换格式导入 | — |
 
-### 帮助演示（3 条）
-
-| 面板名称 | 别名 | 桶 | 说明 | 依据 |
-|---|---|---|---|---|
-| 日积月累 | `TCurTips` | U 界面/配置/帮助 | 日积月累：启动提示窗口（对话框 172 已 dump，可展示 Palpa 提示） | 对话框 172 |
-| 版本信息 | `TAbout` | U 界面/配置/帮助 | 版本信息：关于/版本面板（纯 UI；对话框 168/240） | 对话框 168/240 |
-| 问题报告 | `TReportBug` | U 界面/配置/帮助 | 问题报告：问题反馈表单/链接（纯 UI/外部链接） | — |
-
 ## 六、剩余工作的真实距离
 
-- **N1 32 条**：15 条 `TCH_DIMENSION2.v9` 标注编辑（段拆分/合并/等分/角标/文字复值/裁剪延伸等，需逐条实证 `list170/list200/list1b0/u1f8` 语义）、8 条原生墙编辑（分段/等分/单线变墙/修墙角/基线对齐/边线对齐/平行生线/幕墙转换）、4 条 `TCH_OPENING`（内外/左右翻转、门口线、填墙）、`TShareArea`/`TDevideRoom`、`THandRail`、`TBlkConv`、`TAlignColu`。都可以走已闭合 schema，但每条都要样本级写回测试与逐位自检，不在本轮未测先吹。
-- **N2 29 条**：`TDbGroupOpening`/`TDbCornerWin`/`TDbOpeningSlot`/`TDbBandWin`/`TDbSheet`/`TDbSymbComposing`/`TDbSymbMultiLeader`/`TDbStruBeam`/`TDbStruSlabHole` 等未闭合类；`TCH_WALL` 内外墙标志与墙端封口、`TCH_OPENING.v9` `s198/pt180` 编号字段/type-4 轮廓、`TCH_RECTSTAIR` `u1a0..u1a2` 开关语义。未见证位流不写。
-- **G 76 条**：文字 2 条（`TTextChangeAlign`、`TTextAtrExc`）、轴网扩展 12 条、工具类 10 条（含 `TInplaceEdit`）、图块/单元格 12 条、房间屋顶 7 条、墙体几何 3 条、楼梯/剖面其余等；`TConvertReliefmap` 需地形图图元解析。
-- **K 61 条 / L 40 条 / U 6 条**：同首轮判断——三维内核、外部库/规范/Office/WPS/工程级服务、纯界面配置；不伪造。
+- **N1 28 条**：15 条 `TCH_DIMENSION2.v9` 标注编辑（段拆分/合并/等分/角标/文字复值/裁剪延伸等，需逐条实证 `list170/list200/list1b0/u1f8` 语义）、7 条原生墙编辑（分段/等分/单线变墙/修墙角/基线对齐/边线对齐/幕墙转换）、4 条 `TCH_OPENING`（内外/左右翻转、门口线、编号复位/后缀等）、`TShareArea`/`TDevideRoom`、`TBlkConv`。都能走已闭合 schema，但每条都要样本级写回与逐位自检，不未测先吹。
+- **N2 29 条**：`TDbGroupOpening`/`TDbCornerWin`/`TDbOpeningSlot`/`TDbBandWin`/`TDbSheet`/`TDbSymbComposing`/`TDbSymbMultiLeader`/`TDbStruBeam`/`TDbStruSlabHole`/`TDbFireZone` 等未闭合类；`TCH_WALL` 内外墙标志与墙端封口、`TCH_OPENING.v9` `s198/pt180` 编号字段/type-4 轮廓、`TCH_RECTSTAIR` `u1a0..u1a2` 开关语义。未见证位流不写。
+- **G 49 条**：轴网扩展 12、图块/单元格 12、工具 10（含 `TInplaceEdit`/`Tclip`/`TCutDrawing`/`FillImage`）、楼梯其余 4（`TAStair`/`TCStair`/`TLinkHand`/`TRoofOutLet` 已做则略）、房间 1（`TKickBoard`）、文字 1（`TTextAtrExc`）、符号 2（`wordcoord`/`TCheckCoord`）、墙体 3、屋顶其余等；`TConvertReliefmap` 需地形图图元解析。
+- **K 61 条 / L 40 条 / U 0 条**：三维内核、外部库/规范/Office/WPS/工程级服务、纯界面配置（U 已清空）；不伪造。

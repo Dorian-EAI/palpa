@@ -1286,6 +1286,33 @@ pub fn patch_native_text(
     false
 }
 
+/// Re-anchor a native TEXT (to Left/Baseline) or MTEXT (to BottomLeft) at `(x, y)`
+/// with no alignment point — used by 调字基点 (TTextChangeAlign).
+pub fn patch_native_text_align(doc: &mut CadDocument, handle: u64, x: f64, y: f64, is_mtext: bool) -> bool {
+    use acadrust::entities::{AttachmentPoint, TextHorizontalAlignment, TextVerticalAlignment};
+    let h = Handle::new(handle);
+    for ent in doc.entities_mut() {
+        match ent {
+            EntityType::Text(t) if t.common.handle == h && !is_mtext => {
+                t.insertion_point.x = x;
+                t.insertion_point.y = y;
+                t.alignment_point = None;
+                t.horizontal_alignment = TextHorizontalAlignment::Left;
+                t.vertical_alignment = TextVerticalAlignment::Baseline;
+                return true;
+            }
+            EntityType::MText(m) if m.common.handle == h && is_mtext => {
+                m.insertion_point.x = x;
+                m.insertion_point.y = y;
+                m.attachment_point = AttachmentPoint::BottomLeft;
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Add model-space MTEXT entities `(x, y, height, value)` on `layer`, returning handles.
 pub fn add_mtexts(doc: &mut CadDocument, layer: &str, items: &[(f64, f64, f64, &str)]) -> Vec<u64> {
     ensure_layer(doc, layer, None);

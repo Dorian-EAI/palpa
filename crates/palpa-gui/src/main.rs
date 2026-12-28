@@ -202,6 +202,10 @@ struct PalpaWindow {
     ask: Option<AskState>,
     /// Parameter window for click-placed 2D generators (`tools2d`).
     tool_dlg: Option<(&'static crate::tools2d::ToolSpec, crate::tools2d::ToolParams)>,
+    /// Simple information window for UI/help commands (`tianz_ui::WiredCommand::Ui`).
+    info_win: Option<(&'static str, String)>,
+    /// Session annotation scale denominator (当前比例 1:N).
+    annot_scale: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -209,6 +213,7 @@ enum AskAction {
     TextHeight,
     RedLineBack,
     FilletRoad,
+    SetScale,
 }
 
 #[derive(Clone, Debug)]
@@ -343,6 +348,7 @@ impl eframe::App for PalpaWindow {
         self.room_window(&ctx);
         self.ask_window(&ctx);
         self.tool_dialog_window(&ctx);
+        self.info_window(&ctx);
     }
 }
 
@@ -1536,6 +1542,27 @@ impl PalpaWindow {
             Some(tianz_ui::WiredCommand::FilletRoad) => {
                 self.start_fillet_road(label, command);
             }
+            Some(tianz_ui::WiredCommand::Sel(op)) => {
+                self.run_sel_op(op, label, command);
+            }
+            Some(tianz_ui::WiredCommand::Ui(kind)) => {
+                self.run_ui_op(kind, label, command);
+            }
+            Some(tianz_ui::WiredCommand::LayerOther(freeze)) => {
+                self.apply_layer_command(
+                    if freeze { LayerCmd::FreezeOthers } else { LayerCmd::LockOthers },
+                    label,
+                );
+            }
+            Some(tianz_ui::WiredCommand::FillOpening) => {
+                self.fill_selected_opening(label, command);
+            }
+            Some(tianz_ui::WiredCommand::WallParallel) => {
+                self.wall_parallel_lines(label, command);
+            }
+            Some(tianz_ui::WiredCommand::AlignColumn) => {
+                self.align_column_to_wall(label, command);
+            }
             None => {
                 if let Some(spec) = forward::forward_for(command) {
                     self.place_job = None;
@@ -1724,6 +1751,9 @@ impl PalpaWindow {
                 Swap => crate::ops2d::swap_two_texts(d, cad, &handles),
                 CutMid => crate::ops2d::split_texts_mid(d, cad, &handles).map(|(s, a)| {
                     format!("文字打断：{s} 个文字按字符均分打断，新增 {a} 个文字（原文字留左半，后半为新文字）")
+                }),
+                ChangeAlign => crate::ops2d::normalize_text_base(d, cad, &handles).map(|n| {
+                    format!("调字基点：{n} 个文字对齐基点统一到各自外接框左下角（TEXT→左/基线，MTEXT→左下；画布与待保存 DWG 同步）")
                 }),
                 EqualHeight | Extract => Err("内部错误：该操作应在前置分支处理".into()),
             };
@@ -1923,7 +1953,410 @@ impl PalpaWindow {
             }
             AskAction::RedLineBack => self.apply_redline_back(ask.value.max(1.0)),
             AskAction::FilletRoad => self.apply_fillet_road(ask.value.max(1.0)),
+            AskAction::SetScale => {
+                self.annot_scale = ask.value.clamp(1.0, 1000.0).round();
+                self.status = format!(
+                    "当前比例：1:{:.0} 已设为会话标注比例（影响后续取点工具的字高换算说明；不改已有图元与原生对象）",
+                    self.annot_scale
+                );
+                self.push_history(self.status.clone());
+            }
         }
+    }
+
+    fn open_info(&mut self, title: &'static str, body: String) {
+        self.status = format!("{title}：见信息窗口");
+        self.info_win = Some((title, body));
+    }
+
+    fn info_window(&mut self, ctx: &egui::Context) {
+        let Some((title, body)) = self.info_win.clone() else { return };
+        let mut open = true;
+        let mut close = false;
+        egui::Window::new(format!("{title}"))
+            .open(&mut open)
+            .default_pos([360.0, 150.0])
+            .default_width(460.0)
+            .show(ctx, |ui| {
+                tianz_ui::apply_theme(ui);
+                ui.label(egui::RichText::new(body.as_str()).color(TEXT));
+                ui.separator();
+                if tianz_ui::primary_button(ui, "关闭", true) {
+                    close = true;
+                }
+            });
+        if close || !open {
+            self.info_win = None;
+        }
+    }
+
+    fn run_ui_op(&mut self, kind: &'static str, label: &str, command: &str) {
+        match kind {
+            "TPScale" => {
+                self.ask = Some(AskState {
+                    title: "当前比例".into(),
+                    label: format!("比例分母 N（当前会话比例 1:{:.0}）", self.annot_scale),
+                    unit: "1/N".into(),
+                    value: self.annot_scale,
+                    min: 1.0,
+                    max: 1000.0,
+                    step: 5.0,
+                    action: AskAction::SetScale,
+                });
+                self.status = format!("{label}（{command}）：在弹窗里输入比例分母并点「确定」");
+                self.push_history(self.status.clone());
+            }
+            "TCustomize" => self.open_info(
+                "自定义",
+                "Palpa 界面：左侧目录面板（可拖宽）、右侧特性/原生字段面板、底部命令栏；内层保留完整 CADCraft 原生界面（工具栏、图层面板、命令行）。\n\n· 命令栏支持中文名或 T* 别名（如 绘制墙体 / TgWall / PLINE）。\n· 取点工具在参数窗确认后点击画布（1–3 点，Esc/右键退出）。\n· 工具栏/菜单自定义不在本命令接入范围（原天正自定义对话框 5185 属纯配置 UI）。"
+                    .into(),
+            ),
+            "TSetWinLab" => {
+                let n_open = self.objects.iter().filter(|o| o.class == "TCH_OPENING").count();
+                self.open_info(
+                    "编号设置",
+                    format!(
+                        "当前图中 TCH_OPENING 门窗实例 {} 个。\n\nPalpa 现有规则：\n· 编号在「门窗」参数框的「编号」字段填写，写入 palpa_number；批量放置自动追加 -1/-2/-3 后缀。\n· 原生 TCH_OPENING.v9 的 s198/pt180 编号字符串字段语义尚未实证，未写入原生位流。\n· 编号复位/后缀/翻转/归整/检查/门窗表等仍归未接入（N2/G），见 docs/CATALOG-321-INVENTORY.md。",
+                        n_open
+                    ),
+                );
+            }
+            "TCurTips" => self.open_info(
+                "日积月累",
+                "· 左栏彩色 ▌ = 原生/参数/工具接入；↗ = 转发 CADCraft 内置命令；灰色 = 未接入（悬停或点击看判定桶与原因）。\n· 墙体/门窗/柱/楼梯参数框可改选中对象并写回原生 TCH 位流；另存 DWG 永远生成新文件不覆盖原图。\n· 「规划排房」从选中 TCH_SPACE 房间播种排房带。\n· 2D 对齐/文字/剖面/场地工具是标准 CAD 图元，不是原生天正对象。".into(),
+            ),
+            "TAbout" => {
+                let wired_n = self.categories.iter().flat_map(|c| c.commands.iter())
+                    .filter(|c| tianz_ui::wired(&c.command).is_some()).count();
+                let fwd_n = self.categories.iter().flat_map(|c| c.commands.iter())
+                    .filter(|c| tianz_ui::wired(&c.command).is_none() && forward::forward_for(&c.command).is_some()).count();
+                let total: usize = self.categories.iter().map(|c| c.commands.len()).sum();
+                self.open_info(
+                    "版本信息",
+                    format!(
+                        "Palpa desktop 0.1.0（macOS arm64）\n引擎：CADCraft egui 1.4.7 + palpa-dwg / palpa-codec / palpa-schema / palpa-plan\n\n命令目录：{total} 条 = 原生/工具/参数 {wired_n} + 转发 {fwd_n} + 未接入 {}（triage.rs 逐条说明）\n\n原生 TCH 写回：main + v9 sv 文本流三流重拼 + 逐位自校验；另存不覆盖原图。",
+                        total.saturating_sub(wired_n + fwd_n)
+                    ),
+                );
+            }
+            "TReportBug" => self.open_info(
+                "问题报告",
+                "问题反馈：请在 https://github.com/Dorian-EAI/palpa 提交 Issue。\n\n请附：\n· 触发的命令别名/中文名与参数；\n· 能复现的 DWG 样本（或最小图元集）；\n· 另存 DWG 同目录生成的 *.changes.json 修改清单；\n· 文字提取/坐标表输出在 out/txt 与 out/ 下。".into(),
+            ),
+            _ => {
+                self.status = format!("{label}（{command}）：未知界面命令");
+                self.push_history(self.status.clone());
+            }
+        }
+    }
+
+    fn run_sel_op(&mut self, op: tianz_ui::SelOp, label: &str, command: &str) {
+        use tianz_ui::SelOp::*;
+        let handles = self.selected_handles();
+        if handles.is_empty() {
+            let what = match op {
+                IntersectBreak => "至少 2 条直线",
+                Outline => "至少 1 个图元",
+            };
+            self.no_selection_status(label, command, what);
+            return;
+        }
+        match op {
+            IntersectBreak => {
+                let mut outcome: Result<(usize, usize), String> = Err("画布未就绪".into());
+                let committed = live::edit_drawing_tx(&mut self.editor.session, label, |d| {
+                    match crate::ops2d::split_lines_at_intersections(d, self.cad_doc.as_mut(), &handles) {
+                        Ok(v) => {
+                            outcome = Ok(v);
+                            true
+                        }
+                        Err(e) => {
+                            outcome = Err(e);
+                            false
+                        }
+                    }
+                });
+                self.status = match (committed, outcome) {
+                    (true, Ok((n, added))) => format!(
+                        "交点打断：{n} 条直线在内部交点处打断，新增 {added} 条线段（原句柄保留首段；画布与待保存 DWG 句柄同步）"
+                    ),
+                    (_, Err(e)) => format!("{label}（{command}）：未执行（{e}）"),
+                    _ => format!("{label}（{command}）：未执行"),
+                };
+                self.push_history(self.status.clone());
+            }
+            Outline => {
+                let pts: Vec<(f64, f64)> = match self.editor.session.doc() {
+                    Ok(d) => {
+                        let mut v = Vec::new();
+                        if let Some(store) = d.space(&palpa_cad::doc::Space::Model) {
+                            for &h in &handles {
+                                if let Some(e) = store.get(palpa_cad::doc::Handle(h)) {
+                                    let b = palpa_cad::doc::entity_bounds(d, e, 0);
+                                    if !b.is_empty() {
+                                        v.push((b.min.x, b.min.y));
+                                        v.push((b.max.x, b.min.y));
+                                        v.push((b.max.x, b.max.y));
+                                        v.push((b.min.x, b.max.y));
+                                    }
+                                }
+                            }
+                        }
+                        v
+                    }
+                    Err(_) => Vec::new(),
+                };
+                let hull = crate::tools2d::convex_hull(&pts);
+                if hull.len() < 3 {
+                    self.status = format!("{label}（{command}）：所选图元不足 3 个不同顶点，无法生成轮廓");
+                    self.push_history(self.status.clone());
+                    return;
+                }
+                let layer = "PALPA_OUTLINE".to_string();
+                let mut prims: Vec<(String, crate::symbols::Prim)> = Vec::new();
+                for i in 0..hull.len() {
+                    let a = hull[i];
+                    let b = hull[(i + 1) % hull.len()];
+                    prims.push((layer.clone(), crate::symbols::Prim::Line([a.0, a.1], [b.0, b.1])));
+                }
+                prims.push((
+                    layer.clone(),
+                    crate::symbols::Prim::Text {
+                        x: hull[0].0,
+                        y: hull[0].1,
+                        h: 300.0,
+                        value: "搜索轮廓（所选图元外接框凸包）".into(),
+                    },
+                ));
+                let mut inst_opt = None;
+                let _ = live::edit_drawing_tx(&mut self.editor.session, label, |d| {
+                    inst_opt = Some(crate::symbols::emit(d, self.cad_doc.as_mut(), "搜索轮廓", hull[0], &prims));
+                    true
+                });
+                if let Some(inst) = inst_opt {
+                    self.sym_instances.push(inst);
+                    self.status = format!(
+                        "搜索轮廓：{} 个所选图元 → 凸包 {} 边写入图层 {layer}（标准几何；非布尔并外轮廓）",
+                        handles.len(),
+                        hull.len()
+                    );
+                } else {
+                    self.status = format!("{label}（{command}）：未执行（画布未就绪）");
+                }
+                self.push_history(self.status.clone());
+            }
+        }
+    }
+
+    /// 门窗填墙 (TFillOpening): remove the selected native TCH_OPENING (wall face
+    /// lines stay continuous in the base drawing, so the opening is filled back).
+    fn fill_selected_opening(&mut self, label: &str, command: &str) {
+        let Some(i) = self.selected.filter(|i| *i < self.objects.len()) else {
+            self.no_selection_status(label, command, "一个门窗对象（TCH_OPENING）");
+            return;
+        };
+        if self.objects[i].class != "TCH_OPENING" {
+            self.status = format!(
+                "{label}（{command}）：先选中一个门窗对象（当前选中的是 {}）",
+                self.objects[i].class
+            );
+            self.push_history(self.status.clone());
+            return;
+        }
+        let handle = self.objects[i].handle.clone();
+        let was_new = self.objects[i].is_new;
+        self.confirm_delete = Some(handle.clone());
+        self.delete_selected_confirmed();
+        self.status = format!(
+            "门窗填墙：已移除 {} {} 的原生记录/叠加几何（{}；墙体双线保留即填回洞口），点「另存 DWG」写出副本",
+            label,
+            handle,
+            if was_new { "新建标准几何，无原生 TCH 记录" } else { "TCH_OPENING 原生记录已从待保存 DWG 移除" }
+        );
+        self.push_history(self.status.clone());
+    }
+
+    /// 墙体平行生线 (TWall2Curve): two auxiliary lines offset at the wall faces,
+    /// extended 600 mm past both wall ends.
+    fn wall_parallel_lines(&mut self, label: &str, command: &str) {
+        let Some(i) = self.selected.filter(|i| *i < self.objects.len()) else {
+            self.no_selection_status(label, command, "一条墙（TCH_WALL / TCH_CURTAIN_WALL）");
+            return;
+        };
+        let o = &self.objects[i];
+        if !matches!(o.class.as_str(), "TCH_WALL" | "TCH_CURTAIN_WALL") {
+            self.status = format!("{label}（{command}）：先选中一条墙（当前选中的是 {}）", o.class);
+            self.push_history(self.status.clone());
+            return;
+        }
+        let Some(w) = o.wall.clone() else {
+            self.status = format!("{label}（{command}）：该墙对象没有可用的轴线几何");
+            self.push_history(self.status.clone());
+            return;
+        };
+        let (sx, sy, ex, ey) = (w.start[0], w.start[1], w.end[0], w.end[1]);
+        let (dx, dy) = (ex - sx, ey - sy);
+        let len = dx.hypot(dy);
+        if len < 1.0 {
+            self.status = format!("{label}（{command}）：墙长为 0");
+            self.push_history(self.status.clone());
+            return;
+        }
+        let (ux, uy) = (dx / len, dy / len);
+        let (nx, ny) = (-uy, ux);
+        let ext = 600.0;
+        let mut prims: Vec<(String, crate::symbols::Prim)> = Vec::new();
+        let layer = "PALPA_AUX".to_string();
+        for off in [w.faces[0].abs().max(1.0), -w.faces[1].abs().max(1.0)] {
+            let a = [sx + nx * off - ux * ext, sy + ny * off - uy * ext];
+            let b = [ex + nx * off + ux * ext, ey + ny * off + uy * ext];
+            prims.push((layer.clone(), crate::symbols::Prim::Line(a, b)));
+        }
+        let mut inst_opt = None;
+        let _ = live::edit_drawing_tx(&mut self.editor.session, label, |d| {
+            inst_opt = Some(crate::symbols::emit(d, self.cad_doc.as_mut(), "墙平行生线", (sx, sy), &prims));
+            true
+        });
+        if let Some(inst) = inst_opt {
+            self.sym_instances.push(inst);
+            self.status = format!(
+                "平行生线：沿墙 {} 两侧宽（{:.0}/{:.0}）偏移生成 2 条辅助线，两端各出头 {ext:.0} mm（图层 {layer}，标准几何，画布+DWG 同步）",
+                o.handle, w.faces[0], w.faces[1]
+            );
+        } else {
+            self.status = format!("{label}（{command}）：未执行（画布未就绪）");
+        }
+        self.push_history(self.status.clone());
+    }
+
+    /// 柱齐墙边 (TAlignColu): translate the selected native TCH_COLUMN so its
+    /// nearest outline edge touches the closest TCH_WALL face; updates o*_pt*
+    /// and patches the native column record (self-verified).
+    fn align_column_to_wall(&mut self, label: &str, command: &str) {
+        let Some(i) = self.selected.filter(|i| *i < self.objects.len()) else {
+            self.no_selection_status(label, command, "一根柱（TCH_COLUMN）");
+            return;
+        };
+        if self.objects[i].class != "TCH_COLUMN" {
+            self.status = format!(
+                "{label}（{command}）：先选中一根柱（当前选中的是 {}）",
+                self.objects[i].class
+            );
+            self.push_history(self.status.clone());
+            return;
+        }
+        let mut col_pts: Vec<(f64, f64)> = crate::tianz::column_point_entries(&self.objects[i].fields)
+            .into_iter()
+            .map(|(_, p)| (p[0], p[1]))
+            .collect();
+        if col_pts.is_empty() {
+            if let Some(crate::tianz::ColumnOutline::Poly(pts)) = &self.objects[i].outline {
+                col_pts = pts.clone();
+            }
+        }
+        let center = self.objects[i]
+            .anchor
+            .or_else(|| self.objects[i].outline.as_ref().map(|o| o.center()))
+            .unwrap_or((0.0, 0.0));
+        if col_pts.is_empty() {
+            self.status = format!("{label}（{command}）：该柱没有可移动的轮廓顶点");
+            self.push_history(self.status.clone());
+            return;
+        }
+        // nearest wall axis
+        let mut best: Option<(f64, usize, [f64; 2], [f64; 2], [f64; 2])> = None;
+        for (j, o) in self.objects.iter().enumerate() {
+            let Some(w) = &o.wall else { continue };
+            let (ax, ay, bx, by) = (w.start[0], w.start[1], w.end[0], w.end[1]);
+            let (dx, dy) = (bx - ax, by - ay);
+            let l2 = dx * dx + dy * dy;
+            if l2 < 1e-6 {
+                continue;
+            }
+            let t = (((center.0 - ax) * dx + (center.1 - ay) * dy) / l2).clamp(0.0, 1.0);
+            let d = (center.0 - (ax + dx * t)).hypot(center.1 - (ay + dy * t));
+            if best.as_ref().map_or(true, |b| d < b.0) {
+                best = Some((d, j, [ax, ay], [bx, by], [w.faces[0], w.faces[1]]));
+            }
+        }
+        let Some((dist, wj, ws, we, faces)) = best else {
+            self.status = format!("{label}（{command}）：图中没有可对齐的墙体");
+            self.push_history(self.status.clone());
+            return;
+        };
+        let Some((dx, dy)) = crate::ops2d::column_align_delta(&col_pts, center, (ws[0], ws[1]), (we[0], we[1]), faces) else {
+            self.status = format!("{label}（{command}）：墙体几何退化，无法计算对齐");
+            self.push_history(self.status.clone());
+            return;
+        };
+        if dx.hypot(dy) < 1e-6 {
+            self.status = format!("{label}（{command}）：柱已齐墙边（最近墙 {}，距离 {:.0} mm）", self.objects[wj].handle, dist);
+            self.push_history(self.status.clone());
+            return;
+        }
+        // move outline points & fields
+        let moved = {
+            let o = &mut self.objects[i];
+            for (key, p) in crate::tianz::column_point_entries(&o.fields) {
+                o.fields.insert(
+                    key,
+                    serde_json::json!([p[0] + dx, p[1] + dy]),
+                );
+            }
+            if let Some(crate::tianz::ColumnOutline::Poly(pts)) = &mut o.outline {
+                for p in pts.iter_mut() {
+                    p.0 += dx;
+                    p.1 += dy;
+                }
+            } else if let Some(crate::tianz::ColumnOutline::Circle { cx, cy, .. }) = &mut o.outline {
+                *cx += dx;
+                *cy += dy;
+            }
+            let (nx, ny) = (center.0 + dx, center.1 + dy);
+            o.anchor = Some((nx, ny));
+            if o.fields.contains_key("insert_x") {
+                o.fields.insert("insert_x".into(), serde_json::json!(nx));
+            }
+            if o.fields.contains_key("insert_y") {
+                o.fields.insert("insert_y".into(), serde_json::json!(ny));
+            }
+            o.modified = true;
+            (nx, ny)
+        };
+        let mut patched = false;
+        let mut failed = String::new();
+        if let Some(doc) = self.cad_doc.as_mut() {
+            let ov = live::native_overrides_for(&self.objects[i]);
+            if !ov.is_empty() {
+                let target = self.objects[i]
+                    .edit
+                    .native_tch_handle
+                    .clone()
+                    .unwrap_or_else(|| self.objects[i].handle.clone());
+                match palpa_dwg::writeback::patch_custom_entity(doc, &target, &crate::tianz::schema_dir(), &ov) {
+                    Ok(rep) => patched = !rep.changed.is_empty(),
+                    Err(e) => failed = e,
+                }
+            }
+        }
+        let wh = self.objects[wj].handle.clone();
+        self.status = format!(
+            "柱齐墙边：柱 {} 平移 ({dx:.0}, {dy:.0}) → 新中心 ({:.0}, {:.0})，贴靠最近墙 {wh}（轴距 {dist:.0} mm）；原生轮廓点已更新{}",
+            self.objects[i].handle,
+            moved.0,
+            moved.1,
+            if patched {
+                "并 patch_custom_entity 自校验写回".to_string()
+            } else if failed.is_empty() {
+                "（无原生记录，仅画布/字段）".to_string()
+            } else {
+                format!("，但原生写回失败：{failed}")
+            }
+        );
+        self.log_event(serde_json::json!({
+            "kind": "align_column", "column": self.objects[i].handle, "wall": wh, "dx": dx, "dy": dy, "patched": patched
+        }));
+        self.push_history(self.status.clone());
     }
 
     fn start_fillet_road(&mut self, label: &str, command: &str) {
@@ -2063,6 +2496,125 @@ impl PalpaWindow {
                     Err(e) => Err(format!("画布文档不可用：{e}")),
                 };
                 self.status = res.unwrap_or_else(|e| format!("{label}（{command}）：{e}"));
+                self.push_history(self.status.clone());
+            }
+            ProjectArea => {
+                let mut rows: Vec<(String, String, f64)> = Vec::new();
+                let mut anchors: Vec<(f64, f64)> = Vec::new();
+                for o in &self.objects {
+                    if o.class != "TCH_SPACE" {
+                        continue;
+                    }
+                    let name = tianz_ui::json_text_of(o.fields.get("s158")).unwrap_or_default();
+                    let num = tianz_ui::json_text_of(o.fields.get("s150")).unwrap_or_default();
+                    let area = tianz_ui_room_area(o).unwrap_or(0.0);
+                    rows.push((if name.trim().is_empty() { "未命名".into() } else { name }, num, area));
+                    if let Some(a) = o.anchor {
+                        anchors.push(a);
+                    }
+                }
+                if rows.is_empty() || anchors.is_empty() {
+                    self.status = format!("{label}（{command}）：图中没有带锚点的原生房间（TCH_SPACE）");
+                    self.push_history(self.status.clone());
+                    return;
+                }
+                let min_x = anchors.iter().map(|a| a.0).fold(f64::INFINITY, f64::min);
+                let min_y = anchors.iter().map(|a| a.1).fold(f64::INFINITY, f64::min);
+                let x0 = min_x;
+                let top = min_y - 3500.0;
+                let cols = [0.0, 1200.0, 3200.0, 6800.0, 10000.0];
+                let rh = 650.0;
+                let n = rows.len();
+                let total_area: f64 = rows.iter().map(|r| r.2).sum();
+                let bottom = top - rh * (n as f64 + 2.0);
+                let layer = "PALPA_TABLE".to_string();
+                let mut prims: Vec<(String, crate::symbols::Prim)> = Vec::new();
+                for r in 0..=n + 2 {
+                    let y = top - rh * r as f64;
+                    prims.push((layer.clone(), crate::symbols::Prim::Line([x0 + cols[0], y], [x0 + cols[4], y])));
+                }
+                for c in cols {
+                    prims.push((layer.clone(), crate::symbols::Prim::Line([x0 + c, top], [x0 + c, bottom])));
+                }
+                let mut cell = |c: usize, r: usize, s: &str, h: f64| {
+                    prims.push((
+                        layer.clone(),
+                        crate::symbols::Prim::Text {
+                            x: x0 + cols[c] + 80.0,
+                            y: top - rh * r as f64 - rh * 0.74,
+                            h,
+                            value: s.to_string(),
+                        },
+                    ));
+                };
+                cell(0, 0, "序号", 280.0);
+                cell(1, 0, "编号", 280.0);
+                cell(2, 0, "房间", 280.0);
+                cell(3, 0, "面积 (m²)", 280.0);
+                for (idx, (name, num, area)) in rows.iter().enumerate() {
+                    let r = idx + 1;
+                    cell(0, r, &format!("{}", idx + 1), 250.0);
+                    cell(1, r, num, 250.0);
+                    cell(2, r, name, 250.0);
+                    cell(3, r, &format!("{area:.2}"), 250.0);
+                }
+                cell(0, n + 1, "合计", 280.0);
+                cell(2, n + 1, &format!("{} 个房间", n), 260.0);
+                cell(3, n + 1, &format!("{total_area:.2}"), 280.0);
+                let mut inst_opt = None;
+                let _ = live::edit_drawing_tx(&mut self.editor.session, label, |d| {
+                    inst_opt = Some(crate::symbols::emit(d, self.cad_doc.as_mut(), "住宅面积表", (x0, top), &prims));
+                    true
+                });
+                if let Some(inst) = inst_opt {
+                    self.sym_instances.push(inst);
+                    self.status = format!(
+                        "住宅面积：由 {n} 个原生 TCH_SPACE 实算面积汇总为表格（合计 {total_area:.2} m²，图层 {layer}，普通线+文字，画布+DWG 同步）"
+                    );
+                } else {
+                    self.status = format!("{label}（{command}）：未执行（画布未就绪）");
+                }
+                self.push_history(self.status.clone());
+            }
+            RoofLine => {
+                let mut pts: Vec<(f64, f64)> = Vec::new();
+                for o in &self.objects {
+                    if let Some(w) = &o.wall {
+                        pts.push((w.start[0], w.start[1]));
+                        pts.push((w.end[0], w.end[1]));
+                    }
+                }
+                let hull = crate::tools2d::convex_hull(&pts);
+                if hull.len() < 3 {
+                    self.status = format!("{label}（{command}）：需至少 3 个墙轴线端点（当前 {} 个）", pts.len());
+                    self.push_history(self.status.clone());
+                    return;
+                }
+                let layer = "ROOF".to_string();
+                let mut prims: Vec<(String, crate::symbols::Prim)> = Vec::new();
+                for i in 0..hull.len() {
+                    let a = hull[i];
+                    let b = hull[(i + 1) % hull.len()];
+                    prims.push((layer.clone(), crate::symbols::Prim::Line([a.0, a.1], [b.0, b.1])));
+                }
+                prims.push((
+                    layer.clone(),
+                    crate::symbols::Prim::Text { x: hull[0].0, y: hull[0].1, h: 320.0, value: "屋顶线（墙轴线凸包）".into() },
+                ));
+                let mut inst_opt = None;
+                let _ = live::edit_drawing_tx(&mut self.editor.session, label, |d| {
+                    inst_opt = Some(crate::symbols::emit(d, self.cad_doc.as_mut(), "搜屋顶线", hull[0], &prims));
+                    true
+                });
+                if let Some(inst) = inst_opt {
+                    self.sym_instances.push(inst);
+                    self.status = format!(
+                        "搜屋顶线：由 {} 个墙轴线端点求凸包 {} 边写入图层 {layer}（标准几何，非三维屋顶）",
+                        pts.len(), hull.len()
+                    );
+                } else {
+                    self.status = format!("{label}（{command}）：未执行（画布未就绪）");
+                }
                 self.push_history(self.status.clone());
             }
             ParkingStatistic | TreeCount => {
@@ -3485,6 +4037,8 @@ fn main() -> eframe::Result<()> {
         native_qe: NativeQeState::default(),
         ask: None,
         tool_dlg: None,
+        info_win: None,
+        annot_scale: 100.0,
     };
 
     let options = eframe::NativeOptions {

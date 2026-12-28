@@ -173,6 +173,14 @@ pub enum TextOp {
     Swap,
     CutMid,
     Extract,
+    ChangeAlign,
+}
+
+/// Selection-based standard-CAD geometry ops (交点打断 / 搜索轮廓).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelOp {
+    IntersectBreak,
+    Outline,
 }
 
 /// Selection-based line edits (剖面加粗 / 扶手接头).
@@ -195,6 +203,8 @@ pub enum SiteOp {
     RedLineBack,
     CoordSheet,
     HatchArea,
+    ProjectArea,
+    RoofLine,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -256,6 +266,18 @@ pub enum WiredCommand {
     RoomRenumber,
     /// 道路圆角（选两条直线 + 半径弹窗，普通几何）。
     FilletRoad,
+    /// 选择集几何操作（交点打断 / 搜索轮廓）。
+    Sel(SelOp),
+    /// 纯界面/信息命令（当前比例/自定义/编号设置/日积月累/版本/问题报告）。
+    Ui(&'static str),
+    /// 图层「冻结其它 / 锁定其它」。
+    LayerOther(bool),
+    /// 原生门窗填墙（删除选中 TCH_OPENING）。
+    FillOpening,
+    /// 墙体平行生线（选 TCH_WALL，两侧偏移出辅助线）。
+    WallParallel,
+    /// 柱齐墙边（选中 TCH_COLUMN，贴最近 TCH_WALL 边线并原生写回）。
+    AlignColumn,
 }
 
 /// Map a T20V8 command alias to its wired handler. Parameter-window aliases
@@ -364,6 +386,43 @@ pub fn wired(command: &str) -> Option<WiredCommand> {
         "THatchArea" => Some(WiredCommand::Site(SiteOp::HatchArea)),
         "TSortSpace" => Some(WiredCommand::RoomRenumber),
         "filroad" => Some(WiredCommand::FilletRoad),
+        "TTextChangeAlign" => Some(WiredCommand::Text(TextOp::ChangeAlign)),
+        "tlinebk" => Some(WiredCommand::Sel(SelOp::IntersectBreak)),
+        "TSeOutline" => Some(WiredCommand::Sel(SelOp::Outline)),
+        "TPScale" => Some(WiredCommand::Ui("TPScale")),
+        "TCustomize" => Some(WiredCommand::Ui("TCustomize")),
+        "TSetWinLab" => Some(WiredCommand::Ui("TSetWinLab")),
+        "TCurTips" => Some(WiredCommand::Ui("TCurTips")),
+        "TAbout" => Some(WiredCommand::Ui("TAbout")),
+        "TReportBug" => Some(WiredCommand::Ui("TReportBug")),
+        "TFreezeOtherLayer" => Some(WiredCommand::LayerOther(true)),
+        "TLockOtherLayer" => Some(WiredCommand::LayerOther(false)),
+        "TProjectArea" => Some(WiredCommand::Site(SiteOp::ProjectArea)),
+        "TRoflna" => Some(WiredCommand::Site(SiteOp::RoofLine)),
+        "TFillOpening" => Some(WiredCommand::FillOpening),
+        "TWall2Curve" => Some(WiredCommand::WallParallel),
+        "TAlignColu" => Some(WiredCommand::AlignColumn),
+        "TSECTINDEX" => Some(WiredCommand::Tool2d("TSECTINDEX")),
+        "TIndexDim" => Some(WiredCommand::Tool2d("TIndexDim")),
+        "TApart" => Some(WiredCommand::Tool2d("TApart")),
+        "TClap" => Some(WiredCommand::Tool2d("TClap")),
+        "TStrm" => Some(WiredCommand::Tool2d("TStrm")),
+        "TRoofOutLet" => Some(WiredCommand::Tool2d("TRoofOutLet")),
+        "TElevator" => Some(WiredCommand::Tool2d("TElevator")),
+        "TStep" => Some(WiredCommand::Tool2d("TStep")),
+        "TAscent" => Some(WiredCommand::Tool2d("TAscent")),
+        "TBalcony" => Some(WiredCommand::Tool2d("TBalcony")),
+        "tdrawautostair" => Some(WiredCommand::Tool2d("tdrawautostair")),
+        "TDrawParallelStair" => Some(WiredCommand::Tool2d("TDrawParallelStair")),
+        "TDrawDoubleMulStair" => Some(WiredCommand::Tool2d("TDrawDoubleMulStair")),
+        "TDrawScissorsStair" => Some(WiredCommand::Tool2d("TDrawScissorsStair")),
+        "TDrawCrossStair" => Some(WiredCommand::Tool2d("TDrawCrossStair")),
+        "TDrawCornerStair" => Some(WiredCommand::Tool2d("TDrawCornerStair")),
+        "TDrawTriangleStair" => Some(WiredCommand::Tool2d("TDrawTriangleStair")),
+        "TMultiStair" => Some(WiredCommand::Tool2d("TMultiStair")),
+        "TOutlna" => Some(WiredCommand::Tool2d("TOutlna")),
+        "TLinePattern" => Some(WiredCommand::Tool2d("TLinePattern")),
+        "THandRail" => Some(WiredCommand::Tool2d("THandRail")),
         _ => None,
     }
 }
@@ -2024,7 +2083,7 @@ mod tests {
             .filter(|c| wired(&c.command).is_some())
             .count();
         assert_eq!(wired("TSaveAs"), Some(WiredCommand::ExportDxfNow));
-        assert_eq!(count, 105, "105 条原生/参数/房间/2D 工具/场地命令接入");
+        assert_eq!(count, 142, "142 条原生/参数/房间/2D 工具/场地/界面命令接入");
     }
 
     #[test]

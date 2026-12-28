@@ -380,3 +380,26 @@ python3 tools/arx/winres.py strings out/arx/sys24x64/tch_kerncmd.arx --json out/
 - **交互**：选择类命令要求先在 CADCraft 画布点选/框选；未选时状态栏如实提示。取点工具：命令面板点击 → 参数窗 → 「在画布放置」→ 画布点击（1–3 点，带预览）→ 连续放置，Esc/右键退出。`edit_drawing_tx` 事务包住每次修改，画布可 Ctrl+Z。
 - **测试**（`cargo test --workspace` 全过，含新增）：`ops2d` 5 项（对齐/间距双文档同句柄、文字双写与繁简、框/互换/合并/打断/线宽、TEXT↔MTEXT 同句柄同步、圆角裁切与拒绝、直线接头）、`tools2d` 4 项（30 个工具默认参数全部可生成、剖面结构计数、车位/树/风玫瑰校验、图层计数/重排/凸包）、`triage` 划分测试（剩余 245 条目/244 别名、桶计数、无重复无遗漏）、`forward` 循环测试（76 个别名）、`wired` 计数 105。
 - **诚实边界**：`G` 类产物全部是**标准 CAD 图元/文字**，界面与本文均标注非原生；`TTextConv` 是 TEXT↔MTEXT 不是 TCH_TEXT；剖面/场地符号为简化标准图元（不画真三维屋顶/结构计算）；`TWINDROSE` 为 8 向折线；`TParkingStatistic`/`TTreeCount` 按 Palpa 自己生成的图层文字/圆计数；`THatchArea` 弧段按弦近似。剩余 245 条按 `docs/CATALOG-321-INVENTORY.md` 第六节继续；`K`(61)/`L`(40) 不伪造，`N1` 32 条需逐条样本级写回验证（尤其 15 条尺寸标注编辑），`N2` 29 条仍需 ARX 字段实证。
+
+### 十版（2026-12-28）：继续干完 — 再接入 37 条（工具 51 个、可执行 220 条；U 桶清空）
+
+428 总表当前：**142 条原生/工具/参数 + 78 条转发 = 220 条可执行；剩余 208 条（207 唯一别名）**。剩余桶：`F` 0 / `N1` 28 / `N2` 29 / `G` 49 / `K` 61 / `L` 40 / `U` 0。
+
+#### 1. 本轮新增 37 条
+- **U 界面/配置/帮助 6 条（全部接入，U 清空）**：`TPScale`（比例分母数值弹窗，保存会话比例 1:N）、`TCustomize`/`TSetWinLab`/`TCurTips`/`TAbout`（动态统计 428 = 原生/工具 + 转发 + 未接入）/`TReportBug` 信息窗；只展示真实状态与边界，不假装打开原天正对话框。
+- **图层其它 2 条**：`TFreezeOtherLayer` / `TLockOtherLayer`（`LayerCmd::{FreezeOthers, LockOthers}`：保留选中对象所在层，冻结/锁定其余层，跳过 0/Defpoints；`Drawing` 与 `CadDocument` 标志同步）。
+- **文字/选择集/场地 G 5 条**：`TTextChangeAlign` 调字基点（`ops2d::normalize_text_base`：TEXT→Left/Baseline、MTEXT→BottomLeft，锚到外接框左下；新增 `writeback::patch_native_text_align`）；`tlinebk` 交点打断（`split_lines_at_intersections`：所选直线两两求交，内部交点分裂，原句柄保留首段、新段同句柄双写）；`TSeOutline` 搜索轮廓（所选图元外接框点凸包 → `PALPA_OUTLINE`，标注非布尔并外轮廓）；`TProjectArea` 住宅面积表（`TCH_SPACE` 实算汇总 → `PALPA_TABLE`）；`TRoflna` 搜屋顶线（墙轴线端点凸包 → `ROOF`）。
+- **取点工具 +21（`tools2d` 30 → 51 个）**：`TSECTINDEX` 剖切索引（圆分半+上下编号+引出线）、`TIndexDim` 索引图名；`TApart` 隔断双线阵列、`TClap` 隔板层高、`TStrm` 雨水管符号、`TRoofOutLet` 屋脊线+坡向箭头；`TElevator`（带门洞缺口+对角线的电梯井）、`TStep` 台阶、`TAscent` 坡道、`TBalcony` 阳台+栏板、`tdrawautostair` 自动扶梯、`TDrawParallelStair` 双分平行、`TDrawDoubleMulStair` 双分三跑、`TDrawScissorsStair` 交叉楼梯、`TDrawCrossStair` 剪刀楼梯、`TDrawCornerStair` 三点 L 形转角楼梯、`TDrawTriangleStair` 三点三角楼梯、`TMultiStair` 多跑（2–4 跑参数）、`TOutlna` 散水、`TLinePattern` 线图案（沿线等距圆）；`THandRail` 添加扶手（平面双线+立柱，界面标明标准几何、非原生 `TCH_HANDRAIL`）。
+- **原生 N1 3 条**：`TFillOpening` 门窗填墙（选中 `TCH_OPENING` → 移除原生记录与叠加几何；墙双线保留即填洞，复用删除构件流程）；`TWall2Curve` 平行生线（读 `TCH_WALL` 两侧面宽 `faces`，偏移并出头 600 mm → `PALPA_AUX`）；`TAlignColu` 柱齐墙边（`ops2d::column_align_delta` 纯函数 + 单元测试：按最近 `TCH_WALL` 法向/面线求平移，移动 `o*_pt*` 轮廓点与 anchor，经 `native_overrides_for` + `patch_custom_entity` 自校验写回）。
+
+#### 2. 交互与测试
+- 新增界面：信息窗 `info_win`；`AskAction::SetScale`；`THandRail`/楼梯工具复用 `ToolPlace` 1–3 点取点与参数窗；`TAlignColu`/`TWall2Curve`/`TFillOpening` 为选中对象立即命令。
+- 测试：`cargo test --workspace` **201 passed / 0 failed / 0 warnings**（`ops2d` 6 项新增调字基点/交点打断/柱齐墙边断言；`tools2d` 4 项遍历 51 个工具默认参数全部可生成；`triage` 划分测试更新为剩余 208 条目/207 别名、桶计数 F0/N1 28/N2 29/G 49/K 61/L 40/U 0；`wired` 计数 142；`forward` 76 别名）。
+- 文档：`docs/CATALOG-321-INVENTORY.md`/`.tsv` 同步为第三轮进度；README 更新。
+
+#### 3. 仍不做的与真实原因
+- **N1 28 条**：15 条 `TCH_DIMENSION2.v9` 标注编辑（`list170/list200/list1b0/u1f8` 语义需逐条样本实证）、7 条墙编辑（分段/等分/单线变墙/修墙角/基线对齐/边线对齐/幕墙转换）、4 条 `TCH_OPENING`（内外/左右翻转、门口线、编号字段）、`TShareArea`/`TDevideRoom`/`TBlkConv`。
+- **N2 29 条**：未闭合类与未证实字段（`TDbGroupOpening`/`TDbCornerWin`/`TDbSheet`/`TDbSymbComposing`/`TDbSymbMultiLeader` 等；`TCH_WALL` 内外墙标志、`TCH_OPENING.v9` `s198/pt180`、`TCH_RECTSTAIR` `u1a0..u1a2`）。没有 ARX 反编译/样本 oracle 不写位流。
+- **G 49 条**：轴网扩展 12、图块/单元格 12、工具 10（`TInplaceEdit`/`Tclip`/`TCutDrawing`/`FillImage` 等）、楼梯其余（`TAStair`/`TCStair`/`TLinkHand`）、`TKickBoard`、`TTextAtrExc`、`wordcoord`/`TCheckCoord`、墙体 3 条几何、`TConvertReliefmap` 等。
+- **K 61 / L 40**：三维内核与外部库/规范/Office-WPS/工程级服务；不伪造。`U` 0（已全部接入）。
+

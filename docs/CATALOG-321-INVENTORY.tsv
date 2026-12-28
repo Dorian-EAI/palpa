@@ -1,6 +1,4 @@
 分类	面板名称	别名	判定桶	判定码	说明	依据
-设置	当前比例	TPScale	界面/配置/帮助	U	会话标注比例设置（改 Palpa 会话状态与默认字高，不生成图元）	—
-设置	自定义	TCustomize	界面/配置/帮助	U	工具条/界面自定义（对话框 5185 天正自定义、6100 定制天正工具条）	对话框 5185/6100
 轴网柱子	绘制轴网	TArcAxis	普通几何/文字可做	G	圆弧轴网：轴号圈+弧线+尺寸线普通图元生成（同第七版 TRectAxis，非原生轴网对象）	—
 轴网柱子	墙生轴网	TWall2Axis	普通几何/文字可做	G	从已解析 TCH_WALL 轴线自动提取轴网并画普通图元	—
 轴网柱子	轴网标注	TMultAxisDim	普通几何/文字可做	G	给已有轴网补尺寸线与轴号文字（普通图元）	—
@@ -12,7 +10,6 @@
 轴网柱子	轴改线型	TAxisDote	普通几何/文字可做	G	把轴线图层/图元线型改为点划线（改线型属性）	—
 轴网柱子	一轴多号	TMutiLabel	普通几何/文字可做	G	一轴多号：同一轴线生成多个轴号圈文字	—
 轴网柱子	主附转换	TChAxisNo	普通几何/文字可做	G	主轴号↔附轴号样式转换（文字/圈图元）	—
-轴网柱子	柱齐墙边	TAlignColu	原生可做	N1	柱齐墙边：按相邻 TCH_WALL 边线平移 TCH_COLUMN 插入点并写回	TCH_COLUMN.v9 + TCH_WALL.v9
 轴网柱子	轴号组合	TLabelMerge	普通几何/文字可做	G	轴号组合：多轴号合成组合标签（普通文字/圆圈排版）	—
 墙体	等分加墙	TDivWall	原生可做	N1	等分加墙：在 TCH_WALL 间等分克隆原生墙并切分轴线（墙 schema 已闭合）	TCH_WALL.v9; TDbWall
 墙体	墙体分段	TPartwall	原生可做	N1	墙体分段：选点把一条 TCH_WALL 拆成两条原生墙（克隆+改轴线/墙高）	TCH_WALL.v9; TDbWall
@@ -31,7 +28,6 @@
 墙体	墙体造型	TAddPatch	需三维/投影/实体内核	K	墙体造型：TDbWallPatch 三维墙面补丁对象	TDbWallPatch
 墙体	墙齐屋顶	TWallAlignroof	需三维/投影/实体内核	K	墙齐屋顶：需三维屋顶求交并裁齐墙顶	—
 墙体	更新造型	TAUpdPatch	需三维/投影/实体内核	K	更新造型：重算 TDbWallPatch 三维补丁	TDbWallPatch
-墙体	平行生线	TWall2Curve	原生可做	N1	平行生线：读 TCH_WALL 两侧宽偏移生成平行线普通图元	TCH_WALL.v9 d190/d198
 墙体	幕墙转换	TConvertCurtain	原生可做	N1	幕墙转换：TCH_CURTAIN_WALL.v9 schema 已闭合，可克隆/重建为幕墙原生实例	TCH_CURTAIN_WALL.v9; TDbCurtainWall
 墙体	墙端封口	TChWallTerm	原生待逆	N2	墙端封口：墙端封口标志位在 blob/v9 中未定位（已证实字段仅轴线/转角/墙高）	TCH_WALL blob 85 字节
 门窗	带形窗	TBanWin	原生待逆	N2	带形窗是独立原生类 TDbBandWin（schema 未闭合）；可退化为连续 TCH_OPENING 克隆并标注	TDbBandWin
@@ -52,43 +48,21 @@
 门窗	窗棂映射	TMapWinFrame	原生待逆	N2	窗棂映射：同窗棂展开，依赖未闭合的门窗子结构	—
 门窗	门窗原型	TOpTem	需专有库/规范/外部模块	L	门窗原型：常用门窗库管理（外部门窗库/对话框 40250）	对话框 40250
 门窗	门窗入库	TWin2Lib	需专有库/规范/外部模块	L	门窗入库：写入外部门窗构件库	对话框 40250
-门窗	编号设置	TSetWinLab	界面/配置/帮助	U	编号设置：门窗编号格式/规则（会话配置，不生成图元）	—
 门窗	门窗归整	TWDRegul	原生待逆	N2	门窗归整：归整编号/位置（对话框 5209），依赖编号字符串与位置字段语义（未实证）	对话框 5209
-门窗	门窗填墙	TFillOpening	原生可做	N1	门窗填墙：删除/填实 TCH_OPENING 处墙体（删原生实例+面线修补）	TCH_OPENING.v9; TCH_WALL.v9
 门窗	编号翻转	TMirWinText	原生待逆	N2	编号翻转：编号文字侧别翻转，依赖 s198/pt180 字段语义（未实证）	TCH_OPENING.v9 s198/pt180（未实证）
 门窗	门 窗 库	TOpeningLib	需专有库/规范/外部模块	L	门窗库：门窗构件库浏览器（外部库文件）	对话框 40250
 房间屋顶	公摊面积	TShareArea	原生可做	N1	公摊面积：TCH_SPACE.v9 房间编号/名称/面积已闭合，可分摊并写回原生字段	TCH_SPACE.v9; TDbSpace
-房间屋顶	住宅面积	TProjectArea	普通几何/文字可做	G	住宅面积：读 TCH_SPACE 汇总套内/公摊出普通线+文字表（对话框 5195）	TCH_SPACE.v9; 对话框 5195
 房间屋顶	加踢脚线	TKickBoard	普通几何/文字可做	G	加踢脚线：沿 TCH_SPACE 边界多边形内偏移生成踢脚线图元	TCH_SPACE.v9 poly1b0
 房间屋顶	布置洁具	TSan	需专有库/规范/外部模块	L	布置洁具：卫生间洁具图块库构件+布置规则（外部图库）	—
-房间屋顶	布置隔断	TApart	普通几何/文字可做	G	布置隔断：按房间内隔断布置生成隔断双线/图元（普通几何）	—
-房间屋顶	布置隔板	TClap	普通几何/文字可做	G	布置隔板：搁板/隔板布置生成普通图元	—
-房间屋顶	搜屋顶线	TRoflna	普通几何/文字可做	G	搜屋顶线：从外墙轮廓搜索闭合屋顶边线（二维轮廓算法）	—
 房间屋顶	任意坡顶	TSlopeRoof	需三维/投影/实体内核	K	任意坡顶：三维屋顶对象 TDbSlopeRoof（对话框 151）	TDbSlopeRoof; 对话框 151
 房间屋顶	人字坡顶	TDualSlopeRoof	需三维/投影/实体内核	K	人字坡顶：三维屋顶 TDbDualSlopeRoof（对话框 5105）	TDbDualSlopeRoof; 对话框 5105
 房间屋顶	矩形屋顶	TRectRoof	需三维/投影/实体内核	K	矩形屋顶：三维屋顶对象（TDbMountRoof 等）	TDbMountRoof
 房间屋顶	攒尖屋顶	TCuspRoof	需三维/投影/实体内核	K	攒尖屋顶：三维屋顶 TDbCuspRoof（对话框 5107）	TDbCuspRoof; 对话框 5107
 房间屋顶	加老虎窗	TDormer	需三维/投影/实体内核	K	加老虎窗：三维屋顶构件 TDbDormer	TDbDormer
-房间屋顶	加雨水管	TStrm	普通几何/文字可做	G	加雨水管：沿建筑/屋顶轮廓放置雨水管普通图元	—
-房间屋顶	屋面排水	TRoofOutLet	普通几何/文字可做	G	屋面排水：屋面分水线/坡向箭头普通图元（对话框 40395）	对话框 40395
 房间屋顶	房间分格	TDevideRoom	原生可做	N1	房间分格：拆分并改写 TCH_SPACE 边界多边形 poly1b0 写回原生对象	TCH_SPACE.v9 poly1b0
 楼梯其他	圆弧梯段	TAStair	普通几何/文字可做	G	圆弧梯段：扇形踏步平面几何普通图元（TDbArcStair schema 未闭合）	TDbArcStair; 对话框 5119
 楼梯其他	任意梯段	TCStair	普通几何/文字可做	G	任意梯段：任意折线梯段平面几何普通图元（对话框 5015）	对话框 5015
-楼梯其他	添加扶手	THandRail	原生可做	N1	添加扶手：TCH_HANDRAIL schema 已闭合，沿梯段/平台生成原生扶手或几何	TCH_HANDRAIL; TDbHandRail
 楼梯其他	连接扶手	TLinkHand	普通几何/文字可做	G	连接扶手：扶手线段延长求交连接（普通几何）	—
-楼梯其他	多跑楼梯	TMultiStair	普通几何/文字可做	G	多跑楼梯：多段梯段+平台平面几何普通图元（非原生 TDbMultiStair）	TDbMultiStair
-楼梯其他	电梯	TElevator	普通几何/文字可做	G	电梯：井道/轿厢平面图元（矩形+线+文字符号）	—
-楼梯其他	自动扶梯	tdrawautostair	普通几何/文字可做	G	自动扶梯：平面符号生成（对话框 5145，普通图元）	TDbAutoStair; 对话框 5145
-楼梯其他	双分平行	TDrawParallelStair	普通几何/文字可做	G	双分平行楼梯：平面几何普通图元（TDbParallelStair 未闭合）	TDbParallelStair
-楼梯其他	双分转角	TDrawCornerStair	普通几何/文字可做	G	双分转角楼梯：平面几何普通图元（TDbCornerStair 未闭合）	TDbCornerStair
-楼梯其他	双分三跑	TDrawDoubleMulStair	普通几何/文字可做	G	双分三跑楼梯：平面几何普通图元（TDbDoubleMulStair 未闭合）	TDbDoubleMulStair
-楼梯其他	交叉楼梯	TDrawScissorsStair	普通几何/文字可做	G	交叉楼梯：平面几何普通图元（TDbScissorsStair 未闭合）	TDbScissorsStair
-楼梯其他	剪刀楼梯	TDrawCrossStair	普通几何/文字可做	G	剪刀楼梯：平面几何普通图元（TDbCrossStair 未闭合）	TDbCrossStair
-楼梯其他	三角楼梯	TDrawTriangleStair	普通几何/文字可做	G	三角楼梯：平面几何普通图元（TDbTriangleStair 未闭合）	TDbTriangleStair
-楼梯其他	阳台	TBalcony	普通几何/文字可做	G	阳台：栏板+地面平面几何普通图元（对话框 5011/5117）	TDbBalcony; 对话框 5011/5117
-楼梯其他	台阶	TStep	普通几何/文字可做	G	台阶：踏步线平面几何普通图元（对话框 5009/5116）	TDbStep; 对话框 5009/5116
-楼梯其他	坡道	TAscent	普通几何/文字可做	G	坡道：坡道平面图元（对话框 5017/5120）	TDbAscent; 对话框 5017/5120
-楼梯其他	散水	TOutlna	普通几何/文字可做	G	散水：沿建筑外轮廓偏移生成散水线普通图元（对话框 5091）	TDbApron; 对话框 5091
 楼梯其他	踏步切换	TStepStoneSwitch	原生待逆	N2	踏步切换：原生楼梯开关字段 u1a0/u1a1/u1a2 语义未实证（不知哪个是踏步）	TCH_RECTSTAIR u1a0..u1a2 未证实
 楼梯其他	栏板切换	TRailingSwitch	原生待逆	N2	栏板切换：原生楼梯栏杆/栏板开关字段未实证	TCH_RECTSTAIR 未证实
 立面	建筑立面	TBudElev	需三维/投影/实体内核	K	建筑立面：从三维建筑模型正投影生成立面，需墙/门窗/屋顶三维数据	—
@@ -104,7 +78,6 @@
 剖面	构件剖面	TObjSect	需三维/投影/实体内核	K	构件剖面：三维构件剖切投影	—
 文字表格	合并表格	TMergeSheet	原生待逆	N2	合并表格：天正表格为原生 TDbSheet（schema 未闭合）；CADCraft 无整表合并命令	TDbSheet
 文字表格	专业词库	TWordLib	需专有库/规范/外部模块	L	专业词库：外部词库文件 usr_vocable.txt 管理	usr_vocable.txt
-文字表格	调字基点	TTextChangeAlign	普通几何/文字可做	G	调字基点：调整文字对齐基点/插入点（普通属性）	—
 文字表格	属字转换	TTextAtrExc	普通几何/文字可做	G	属字转换：块属性↔文字互转（普通图元/属性读写）	—
 文字表格	转出Word	Sheet2Word	需专有库/规范/外部模块	L	转出 Word：需生成 .docx 排版文档（外部格式）	—
 文字表格	读入Word	Word2Sheet	需专有库/规范/外部模块	L	读入 Word：需解析 .docx 并转表格（外部格式）	—
@@ -129,13 +102,9 @@
 尺寸标注	合并标注	TMergemovedim	原生可做	N1	合并标注：合并相邻 TCH_DIMENSION2 并写回原生数据	TCH_DIMENSION2.v9
 符号标注	设坐标系	wordcoord	普通几何/文字可做	G	设坐标系：设置本图坐标基准/原点方向（会话状态，类比轻量 UCS；CADCraft 无 UCS 命令）	—
 符号标注	坐标检查	TCheckCoord	普通几何/文字可做	G	坐标检查：按设定坐标系校验坐标标注值并标错（文字解析+坐标计算）	—
-符号标注	剖切索引	TSECTINDEX	普通几何/文字可做	G	剖切索引：剖切号+索引号组合符号（普通图元，同第七版符号生成器）	—
-符号标注	索引图名	TIndexDim	普通几何/文字可做	G	索引图名：索引圈+图名文字（普通图元，同第七版 TIndexPointer）	—
 符号标注	作法标注	TComposing	原生待逆	N2	作法标注：原生 TDbSymbComposing 对象（schema 未闭合）；可用普通引线+文字近似	TDbSymbComposing
 符号标注	加引注点	TAddLeaderPt	原生待逆	N2	加引注点：多引线/引注为原生 TDbSymbMultiLeader（schema 未闭合）	TDbSymbMultiLeader
 符号标注	删引注点	TDelLeaderPt	原生待逆	N2	删引注点：同 TDbSymbMultiLeader（schema 未闭合）	TDbSymbMultiLeader
-图层控制	冻结其它	TFreezeOtherLayer	普通几何/文字可做	G	冻结其它：冻结除选中对象所在层外所有层（复用已有图层标志读写，改 Drawing+cad_doc）	—
-图层控制	锁定其它	TLockOtherLayer	普通几何/文字可做	G	锁定其它：锁定除选中对象所在层外所有层（复用已有图层标志读写）	—
 图层控制	图层转换	TLayerConvert	需专有库/规范/外部模块	L	图层转换：天正图层标准映射（对话框 5097/5096，需图层标准配置库）	对话框 5097/5096
 工具	三维组合	TGroupFloor	需三维/投影/实体内核	K	三维组合：多楼层三维模型组合（依赖工程管理与三维模型；对话框 173 楼层组合）	对话框 173/5068/5069
 工具	视口放大	TMaxVport	普通几何/文字可做	G	视口放大：放大当前布局视口显示（视图/视口操作，非原生对象）	—
@@ -156,9 +125,7 @@
 工具	材质管理	TMatMan	需三维/投影/实体内核	K	材质管理：三维材质库管理	—
 工具	简单渲染	TQuickRender	需三维/投影/实体内核	K	简单渲染：三维渲染出图	—
 工具	布尔运算	TPolyBool	需三维/投影/实体内核	K	布尔运算：三维实体布尔（CADCraft 仅二维 region 布尔，不等价）	TDbPolyMesh/TDbRegion
-工具	交点打断	tlinebk	普通几何/文字可做	G	交点打断：在交点处打断直线/多段线（二维求交算法，非原生）	—
 工具	虚实变换	TChDash	普通几何/文字可做	G	虚实变换：切换选定图元线型（实线/虚线，改图元线型属性）	—
-工具	搜索轮廓	TSeOutline	普通几何/文字可做	G	搜索轮廓：由所选闭合图元搜索外轮廓生成多段线（二维轮廓算法；CADCraft BOUNDARY 为内点拾取，语义不同）	—
 工具	图形裁剪	Tclip	普通几何/文字可做	G	图形裁剪：二维图元按闭合边界裁剪（求交+拆分/多边形裁剪算法，非原生）	—
 工具	图形切割	TCutDrawing	普通几何/文字可做	G	图形切割：沿切割线拆分/裁剪图元（二维几何切割）	—
 图块图案	通用图库	tkw	需专有库/规范/外部模块	L	通用图库：图块库浏览器/外部图块资源	—
@@ -179,7 +146,6 @@
 图块图案	单元累加	TSumCellDigit	原生待逆	N2	单元累加：天正表格 TDbSheet 数值累加（schema 未闭合）	TDbSheet
 图块图案	单元合并	TCellMerge	原生待逆	N2	单元合并：天正表格 TDbSheet 合并（schema 未闭合；CADCraft table.merge 无交互命令行且只认 CADCraft TABLE）	TDbSheet
 图块图案	撤销合并	TDelMerge	原生待逆	N2	撤销合并：天正表格 TDbSheet 撤销合并（schema 未闭合）	TDbSheet
-图块图案	线图案	TLinePattern	普通几何/文字可做	G	线图案：沿路径重复排列线型图案图元（2D 参数化生成；对话框 5032）	对话框 5032
 图块图案	图块标注	tblockdim	普通几何/文字可做	G	图块标注：对图块参照自动标注尺寸/编号（普通图元）	—
 图块图案	改块基点	TBlkBasePt	普通几何/文字可做	G	改块基点：修改块定义基点并平移块内图元（块表操作；CADCraft BASE 是图纸基点，不等价）	—
 图块图案	块内次序	TEntOrderInBlk	普通几何/文字可做	G	块内次序：调整块定义内图元绘制次序（改块内句柄顺序，普通块表操作）	—
@@ -241,6 +207,3 @@
 数据中心	日照分析	opensun_	需专有库/规范/外部模块	L	日照分析：调用天正日照分析外部模块（Sun，独立程序）	—
 数据中心	BIM导出	TGetXML	需专有库/规范/外部模块	L	BIM 导出：专有 BIM/XML 数据交换格式导出	—
 数据中心	BIM导入	TIMPORTXML	需专有库/规范/外部模块	L	BIM 导入：专有 BIM/XML 数据交换格式导入	—
-帮助演示	日积月累	TCurTips	界面/配置/帮助	U	日积月累：启动提示窗口（对话框 172 已 dump，可展示 Palpa 提示）	对话框 172
-帮助演示	版本信息	TAbout	界面/配置/帮助	U	版本信息：关于/版本面板（纯 UI；对话框 168/240）	对话框 168/240
-帮助演示	问题报告	TReportBug	界面/配置/帮助	U	问题报告：问题反馈表单/链接（纯 UI/外部链接）	—
