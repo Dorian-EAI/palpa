@@ -11,6 +11,7 @@
 
 mod forward;
 mod symbols;
+mod triage;
 mod live;
 mod tianz;
 mod tianz_ui;
@@ -1440,10 +1441,13 @@ impl PalpaWindow {
                         "script": script,
                     }));
                 } else {
-                    self.status = format!(
-                        "{}（{}）：未接入执行（依赖参数化对象模型/立面投影/专有构件库等未实现模块；左栏彩色 ▌/↗ 标记的命令可直接执行）",
-                        label, command
-                    );
+                    self.status = match triage::note(command) {
+                        Some(detail) => format!("{}（{}）：{}", label, command, detail),
+                        None => format!(
+                            "{}（{}）：未接入执行（依赖参数化对象模型/立面投影/专有构件库等未实现模块；左栏彩色 ▌/↗ 标记的命令可直接执行）",
+                            label, command
+                        ),
+                    };
                 }
                 self.push_history(self.status.clone());
             }
@@ -1702,6 +1706,13 @@ impl PalpaWindow {
                                             format!("{} [{}]\n● 参数/原生功能已接入", cmd.label, cmd.command)
                                         } else if let Some(f) = fwd {
                                             format!("{} [{}]\n↗ 基础 CAD 等价转发（{}）\n{}", cmd.label, cmd.command, f.target, f.note)
+                                        } else if triage::triage(&cmd.command).is_some() {
+                                            format!(
+                                                "{} [{}]\n{}",
+                                                cmd.label,
+                                                cmd.command,
+                                                triage::note(&cmd.command).unwrap_or_default()
+                                            )
                                         } else {
                                             format!("{} [{}]\n未接入（依赖参数化对象模型/立面/三维等模块）", cmd.label, cmd.command)
                                         };
@@ -1724,7 +1735,7 @@ impl PalpaWindow {
                 ui.label(
                     egui::RichText::new(format!("可执行 {n_native}/{n_fwd}（▌原生接入 / ↗内置CAD等价）")).small().color(TEXT_WEAK),
                 )
-                .on_hover_text("▌ 参数框/原生对象改写；↗ 转发到内置 CAD 引擎执行基础几何命令；灰色未接入命令点击会如实说明");
+                .on_hover_text("▌ 参数框/原生对象改写；↗ 转发到内置 CAD 引擎执行基础几何命令；灰色未接入命令点击会如实说明所属判定桶与原因（详见 CATALOG-321-INVENTORY）");
                 ui.add(
                     egui::Label::new(egui::RichText::new(&self.status).small().color(ACCENT)).wrap(),
                 );

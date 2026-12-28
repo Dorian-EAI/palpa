@@ -253,7 +253,7 @@ python3 tools/arx/winres.py strings out/arx/sys24x64/tch_kerncmd.arx --json out/
   - 核实 `schema/classes/TCH_RECTSTAIR.toml` 为 **`confirmed`**（ARX `0x3ab520` 反编译，`sim_misc.py` 4/4 exact fit），非空占位。选中真实 `TCH_RECTSTAIR` 实例时，楼梯参数框可「从选中楼梯取值」「应用到选中楼梯」，原生写回 `d138` 踏步高、`d140` 踏步宽、`u178/u179` 一/二跑步数、`d148/d150` 梯段宽（受 `writeback` 全套自校验保护）。
   - 本机 `t1-src.dwg` 等 DWG 的 `TCH_RECTSTAIR` 注册类 `count=0`（无原生实例可点选或克隆），因此「放置新楼梯」两点（起点 + 一跑方向点）在画布和 `cad_doc` 生成**双跑平面几何**（两跑踏步线、梯段边线、梯井、休息平台、45° 折断线、上下行箭头）放 `STAIR` 图层，右栏显示「楼梯（平面几何）/ PALPA_STAIR」及参数；明确标注非原生参数化楼梯实例。
 
-#### 4. 命令转发：61 个唯一别名（左栏 71 个条目）真实交给内置 CAD 引擎
+#### 4. 命令转发：66 个唯一别名（左栏 68 个条目）真实交给内置 CAD 引擎
 - 新增 `crates/palpa-gui/src/forward.rs` 审计映射表：只按精确别名匹配，每个目标都对应 CADCraft 内置命令注册表中的真实命令（含 `qdim` 快速标注、`dimradius/dimdiameter/dimangular/dimarc/dimaligned/dimlinear/dimcontinue/dimedit/dimtedit/dimbreak/dimspace/dimordinate`、`leader`、`style/text/mtext/table/find/textedit`、`layiso/layon/laylck/layulk/laycur/laymrg`、`area/list/measuregeom`、`hatch/wipeout/block/rename/ncopy`、`move/copy/offset/fillet/chamfer/join/overkill/draworder/explode/pedit/rectang/pasteclip`、`units`，`TFullView` 执行 `ZOOM E`）。
 - `TSaveAs`（图形导出）接入 `WiredCommand::ExportDxfNow`（立即非覆盖导出画布 DXF，而非转发会触发 UI 对话框空操作的 saveas）。
 - **执行方式**：调 `self.editor.cmdline(target)` 交给 CADCraft 真交互状态机（用户可在画布连续取点、看 CADCraft 原生命令提示与橡皮筋）；双命令行互通——当 CADCraft 有正在运行的命令时，我们底部命令框直接把它收到的文本/坐标/空回车转发给该命令，Esc 同时调用 `session.cancel()`。修复了 `LayerManager` 对 `cmdline` 返回值的判断（`None` 为成功，`Some` 为错误）。
@@ -263,7 +263,7 @@ python3 tools/arx/winres.py strings out/arx/sys24x64/tch_kerncmd.arx --json out/
 #### 5. 测试策略（少而硬，不堆数量）
 针对「有必要都测吗」的回答落地为分层测试：
 - **位流/句柄级高风险核心**必测不变量：`wallgeom` 轴线高度转角往返、克隆写盘重读原生类/模型空间归属/图层句柄/模板零污染、合成画布面线位移与邻线零干扰且无叠加、新建原生克隆二次改参落盘验证、门窗批量净距/楼梯几何段数/柱 90° 转角。
-- **61 条转发映射**不写 61 个重复测试，用**一个循环测试**断言所有目标命令（含脚本首词）在 CADCraft 注册表真实存在且别名无重复。
+- **66 条转发映射**不写 66 个重复测试，用**一个循环测试**断言所有目标命令（含脚本首词）在 CADCraft 注册表真实存在且别名无重复。
 - 截图证据：`out/gui-rea/14-wall-stretch-inplace-native.png`（原地拉开面线+右栏已改值+原生计数）、`15-stair-place-geometry.png`（双跑楼梯平面几何与参数面板）、`16-forward-cmd-list.png`（`↗` 转发标记与 QDIM 真实进入 CADCraft 命令行 `Command: QDIM` 并取消）。
 
 ### 七版（2026-12-28 凌晨）：原生文字/房间名/图块变换/标注值改写、原生房间接入、建筑轴网与二维符号生成器
@@ -305,7 +305,50 @@ python3 tools/arx/winres.py strings out/arx/sys24x64/tch_kerncmd.arx --json out/
 - **诚实边界**：这批轴网与符号是**标准 CAD 几何表达**（与 T3 图形同级，任何 CAD 都能直接显示和编辑），不是参数化原生 `TCH` 符号类实例（`TCH_AXIS_LABEL`/`TCH_ELEVATION` 等本机实例的 1027 版未闭合 schema，不伪造）。
 
 #### 5. 命令接入总量与剩余未做清单（不含糊）
-- 左栏 `▌` 原生/参数/专用算法接入由 **16 条增至 39 条**；`↗` 基础 CAD 等价转发为 **58 个唯一别名（左栏 68 个条目）**；合计左栏**可执行 107 个目录条目**（顶部实时显示「可执行 107（原生 39 + 转发）」）。
-- 其余 **321 个目录条目未接入**（点击如实提示）：集中在依赖三维建筑信息模型或专有内核的模块——建筑立面/剖面三维投影生成（`TBudElev`/`TBudSect` 等，二维硬画就是假图）、三维屋顶与老虎窗造型、天正三维实体布尔/放样/旋转造型、日照分析与节能分析内核、门窗三维库/构件库管理、转 Word/Excel/WPS 的双向排版转换、工程管理与批量拆图系统等。这些需要 Windows 天正运行环境与 `.arx` 深度逆向，本轮不伪造实现。
+- 左栏 `▌` 原生/参数/专用算法接入由 **16 条增至 39 条**；`↗` 基础 CAD 等价转发为 **66 个唯一别名（左栏 68 个条目，TQuickDim/TArrow 各出现两次）**；合计左栏**可执行 107 个目录条目**（顶部实时显示「可执行 107（原生 39 + 转发）」）。428 条 = 39 原生 + 68 转发 + 321 未接入（320 个唯一别名，`Tclip` 在立面与工具各出现一次）。
+- 其余 **321 个目录条目**已逐条盘点（`docs/CATALOG-321-INVENTORY.md` / `.tsv`，八版）：10 条 CADCraft 已有可交互等价命令可立即转发，39 条原生可做（schema 已闭合），29 条原生待逆（schema 未闭合/字段未证实），136 条可用普通几何/文字诚实实现，61 条需三维/投影/实体内核，40 条需专有库/规范/外部模块，6 条纯界面配置。未接入命令点击不再只给一句笼统提示，而是显示所属判定桶与具体原因（`triage.rs`）。
 - 实证截图：`out/gui-rea/17-native-rooms-area-table-and-rename.png`（`space-base.dwg` 14 个原生房间面积表、右栏餐厅 17.83 m² 属性与原生改名面板）、`18-generated-axis-grid-and-elev-symbols.png`（画布生成的完整轴网、居中轴号、标高与图名符号）。
+
+### 八版（2026-12-28）：321 条未接入目录条目逐条盘点（判定桶 + 审计表 + 界面原因）
+
+本轮只盘点，不改任何命令的执行状态：可执行条目仍是 **107（原生 39 + 转发 68）**，剩余 **321 条（320 个唯一别名）**逐条分流。完整明细见 [CATALOG-321-INVENTORY](CATALOG-321-INVENTORY.md)（逐分类 321 行）与 [CATALOG-321-INVENTORY.tsv](CATALOG-321-INVENTORY.tsv)（机器可读）；同一份判定写进 `crates/palpa-gui/src/triage.rs`，并由单元测试锁死与 428 条总表的划分关系。
+
+#### 1. 428 条总表的完整切分与修正
+
+| 层 | 唯一别名 | 目录条目 | 说明 |
+|---|---:|---:|---|
+| ▌ 原生/参数接入（`tianz_ui::wired`） | 39 | 39 | 参数框/原生写回/专用算法 |
+| ↗ 基础 CAD 等价转发（`forward.rs`） | 66 | 68 | `TQuickDim`、`TArrow` 各在目录中出现两次 |
+| ○ 未接入（本盘点） | 320 | 321 | `Tclip` 在立面与工具各出现一次 |
+| 合计 | 425 | 428 | 39 + 66 + 320 = 425；39 + 68 + 321 = 428 |
+
+> 此前文档中的「61 个唯一别名」「58 个唯一别名」为过期数字，代码实际为 **66 个唯一别名 / 68 个条目**，已同步改正。
+
+#### 2. 七个判定桶（互斥，每条只有一个主桶）
+
+| 桶 | 条目数 | 判定标准（可操作） |
+|---|---:|---|
+| `F` 可转发（未接） | 10 | CADCraft 注册表有真实存在且带可交互 `CommandSpec` 的命令，语义只到基础 CAD 等价 |
+| `N1` 原生可做 | 39 | 目标 `TCH_*` 类在 `schema/classes/` 有 `status=confirmed` 且 main+text 双闭合的 schema（或已在现有 `writeback` 通道） |
+| `N2` 原生待逆 | 29 | ARX 类已在 `out/arx/classes.tsv` 定位，但 schema 未闭合或关键字段语义未做样本实证 |
+| `G` 普通几何/文字可做 | 136 | 不需要 TCH 原生对象，用普通 CAD 图元/文字/线表格诚实实现（界面须标注非原生） |
+| `K` 需三维/投影/实体内核 | 61 | 三维几何/三维显示/漫游渲染，或依赖三维建筑模型正投影/剖切 |
+| `L` 需专有库/规范/外部模块 | 40 | 图库/构件库/规范表/外部独立程序/Office-WPS/工程级批处理/联网服务 |
+| `U` 界面/配置/帮助 | 6 | 只读写会话或界面状态，不产生绘图数据 |
+
+#### 3. 盘点结论（逐桶可执行路径）
+
+- **F（10 条，只差加进 `forward.rs`）**：`TMkHide`→`hideobjects`、`TLocVis`→`isolateobjects`、`TUnHide`→`unisolateobjects`、`TModElev`→`flatten`、`ParallelEnt`→`offset`（Through）、`TSaveView`→`view`、`TMakeVPNew`→`mview`、`TSplitSheet`→`table.break`、`tzbd`→`compare`、`TBindReference`→`-xref`（Bind）。全部核对过 `cadcraft-engine 1.4.7` 源码的 CommandSpec 与交互状态机；近似但语义不等价的不列入（`TSelObj`→QSELECT 无交互状态机、`XCLIP`→VPCLIP 只裁视口、`TPartSaveAs`→WBLOCK/EXPORT 无交互入口、`TPolyBool`→UNION/SUBTRACT/INTERSECT 只有二维 region、`TBlkBasePt`→BASE 是图纸基点、`TFreezeOtherLayer`→LAYFRZ 不是冻结其它层）。
+- **N1（39 条，可直接走现有原生写回通道）**：墙/柱/门窗/房间连续编辑（分段、拆分、单线变墙、修墙角、翻转、门口线、填墙、公摊、排序、分格等，复用 `patch_custom_entity`/`clone_custom_entity`）；15 条尺寸标注编辑全部基于已闭合的 `TCH_DIMENSION2.v9`（`list170/list200/list1b0/u1f8`）；直线梯段/扶手对应 `TCH_LINESTAIR`/`TCH_HANDRAIL`；`TBlkConv` 对应 `TCH_BLOCK_INSERT`。每条落地前仍需补该类样本级写回与逐位自检测试。
+- **N2（29 条，先逆完再动位流）**：`TDbGroupOpening`/`TDbCornerWin`/`TDbOpeningSlot`/`TDbBandWin`/`TDbSheet`/`TDbSymbComposing`/`TDbSymbMultiLeader`/`TDbStruBeam`/`TDbStruSlabHole` 等未闭合类；以及已闭合类上未证实的字段——`TCH_WALL` 内外墙标志位与墙端封口、`TCH_OPENING.v9` 的 `s198/pt180` 编号字段与 type-4 轮廓、`TCH_RECTSTAIR` 的 `u1a0..u1a2` 开关语义。**未见证的位流不写。**
+- **G（136 条，普通几何/文字）**：按 ROI 第一批建议：对齐/间距 8 条（纯二维变换）、文字类 13 条、剖面局部构件 15 条、场地符号/表格 26 条（复用标高/符号生成器与 shoelace 面积）；随后轴网扩展、各类楼梯平面几何、房间汇总表；`Tclip`/`TInplaceEdit`/`TChScale`/`FillImage` 工作量最大放最后。全部须像第七版轴网/符号一样在界面标注「非原生参数化对象」。
+- **K（61 条）**：三维建模整个分类 31 条 + 立面/剖面三维投影 + 屋顶/老虎窗 + 墙体造型 + 三维视图/漫游/渲染，需独立 BRep/网格内核与正投影管线，不在二维 CADCraft 底座里做假图。
+- **L（40 条）**：图库/构件库/图案/幻灯/词库/图框模板/图层标准 15 条、Office/WPS 转换 6 条、建筑防火规范 7 条、工程管理/旧图转换/保护/发布/批处理 7 条、数据中心外部模块与 BIM 5 条。
+- **U（6 条）**：`TPScale`/`TCustomize`/`TSetWinLab`/`TCurTips`/`TAbout`/`TReportBug`，纯界面/配置/帮助。
+
+#### 4. 界面与测试落地
+
+- **未接入命令的具体原因**：`triage::note(alias)` 返回 `未接入（G 普通几何/文字可做）：<具体原因>`；左栏未接入命令的悬停提示与点击后的状态栏/命令历史都改为显示所属桶与具体原因，不再是笼统的「依赖参数化对象模型/立面投影」。
+- **审计测试**：`triage.rs` 的 `triage_partitions_every_unimplemented_catalog_entry` 反向从 428 条目录重新计算 `wired`/`forward` 未覆盖集合，断言恰好 321 个条目 / 320 个唯一别名，`ROWS` 恰好 320 行、无重复、无遗漏、每行别名都不在 `wired`/`forward` 中，并逐桶断言计数 `F=10, N1=39, N2=29, G=135, K=61, L=40, U=6`（唯一别名口径；G 条目口径 136）。
+- **数据来源全部本地可查**：`tch_commands.tsv`、`out/arx/gui/*.dialogs.json`（215 对话框）、`out/arx/classes.tsv`（106 个 TDb 类）、`schema/classes/*.toml`（36 份 schema）、`cadcraft-engine 1.4.7` 源码命令注册表（386 个命令）。
 
