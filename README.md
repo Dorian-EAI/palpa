@@ -298,6 +298,10 @@ cargo run -q -p palpa-cli -- space "path/to/drawing.dwg" --restore out/plan/t1-s
 Drawing-format interoperability only (read/inspect/convert of files you are
 licensed to use). No license/dongle/encrypted-drawing circumvention.
 
+## License
+
+MIT — see [LICENSE](LICENSE).
+
 ## Brand
 
 唯一源文件是 [`docs/assets/palpa-logo.svg`](docs/assets/palpa-logo.svg)：250 单位方形黄底，
