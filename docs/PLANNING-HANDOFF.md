@@ -1,6 +1,81 @@
 # Palpa 开发交接单 · 规划可靠性与 Antara 接入
 
-**当前任务**　[第三批](#第三批)已实现并回归锁定（2026-12-27），Antara 宿主联调仍待做。第一批原有五例与第二批接口保持通过；工作区 145 项测试通过，其中规划模块 87 项。历史记录保留在下方。需求以 [PRD v1.2](PRD.md) 为准。
+**当前任务**　[第五批](#第五批) P0 已完成并留档（见[第五批验收记录](#第五批验收记录2026-12-28)），P1 两项待做。对应 [PRD v1.3](PRD.md) 第 7 节。第四批评分、选案与 GUI 回溯记录保留在 PRD。工作区 190 项测试通过，其中规划模块 96 项。
+
+## 第五批
+
+**目标**　消除单带模板中两类错误可行结论，守住图纸来源边界，并明确作业中断后的恢复语义。先做 P0。保留原 Site、CLI、17 个 MCP 工具及原始样例。无需客户图纸或外部宿主即可开展本批回归。
+
+### 复现与验收
+
+五份[输入](fixtures/plan-v13/)继承 [baseline](fixtures/plan-review/baseline.json)，各自只改进深或平移走廊。门净宽 800 mm，走廊宽 1200 mm，房间南边 y=0。以下为当前本地 CLI 实测，目标列为开发验收要求。
+
+| 输入 | 当前 | 修复目标 |
+|---|---|---|
+| depth-500.json | 3 案 | infeasible，开启区越界 300 mm |
+| depth-799.json | 3 案 | infeasible，越界 1 mm |
+| depth-800.json | 3 案 | feasible，保留 3 案，允许贴边 |
+| gap-1.json | 3 案 | 单带模板无连接，拒绝排布，间隙 1 mm |
+| gap-5000.json | 3 案 | 同上，间隙 5000 mm |
+
+从仓库根目录运行，先把矩阵写成自动化断言，再修代码。
+
+```sh
+cargo build --locked -p palpa-cli
+results=$(mktemp -d)
+for site in docs/fixtures/plan-review/*.json docs/fixtures/plan-v12/*.json docs/fixtures/plan-v13/*.json; do
+  echo "$site"
+  target/debug/palpa plan --site "$site" --json "$results/$(basename "$site")"
+done
+target/debug/palpa plan all
+cargo test --locked --workspace
+```
+
+### P0 · 开启区与通行连续性
+
+1. 在 [lib.rs](../crates/palpa-plan/src/lib.rs) 的 precheck、opening_zone_hits、verify_candidate 分别检查必要条件、碰撞与实际包含。当前 room_leaf 自门槛向内延伸 door_mm，必须逐门核对四边。报告房间 ID、门段、要求、实测及缺口。篡改可行候选后绕过预检直接调用复核器，必须拒绝正式导出。
+2. 在 [site.rs](../crates/palpa-plan/src/site.rs) 与 [corridor.rs](../crates/palpa-plan/src/corridor.rs) 核对 corridor[1] 与 south_y。正间隙缺连接几何时建议返回 unsupported 并标明两条边及间隙，避免宣称所有模板均无解。走廊侵入房间仍应拒绝。数值容差只处理浮点误差，不能吞掉 1 mm 反例。
+3. 路径复核覆盖入口、走廊、门前接近区和实际门槛。加入接近段被挡、整体平移、零间隙及走廊重叠对照。直接构造 Band 也须阻断错误可行。CLI 与 MCP 导入、预检、求解和导出中，允许在最早阶段拒绝，后续阶段不得绕过。GUI 复用同一判定。
+
+### P0 · 来源几何，先复现
+
+静态审阅发现 [complete_draft](../crates/palpa-plan/src/site.rs) 合并 fill 时可能覆盖 band 已知字段。用合成矩形生成草案，在合法补齐参数外分别更改 x1、depth_mm。若仍能沿用原确认记录出案，限制补齐为缺失字段，同值重试保持幂等。显式改边界须产生新版本，保留原图引用并使旧确认失效。覆盖 GUI 从异形房间包围盒生成带的情况，禁止直接按已确认矩形交付。若已有保护，提交对应测试证据。
+
+### P1 · 跨区对象和中断恢复
+
+- [space.rs](../crates/palpa-plan/src/space.rs) 用一根中点在外但穿过选区的长墙作反例，与完全在外的墙对照。已知轮廓按几何相交判断，无法定位的重要对象保留 handle 与待确认原因。该风险尚待运行验证。
+- [mcp.rs](../crates/palpa-cli/src/mcp.rs) 已复现提交后立即退出，再启动导出得到 JOB_RESULT_MISSING。用可控慢任务确保中断时仍在运行。重启后返回明确状态及重跑入口，显式重跑关联原 job，禁止静默替换。保留已完成第 2 案的原排名、摘要和复核证据，已取消任务不得复活。
+
+### 交付标准
+
+提交实现、回归断言、五例前后结果及 CLI/MCP 证据。复跑旧 11 例与 A–F，报告工作区统计和未覆盖范围。更新此处与 PRD 第 7 节。真实 Antara 宿主联调和人工标注盲测分别记录，不能从本地结果推断通过。
+
+### 第五批验收记录（2026-12-28）
+
+**结论**　P0 三项全部落地并有回归断言；P1 两项（跨区长墙判定、MCP 中断恢复语义）未做，留待下一批。工作区 190 项测试通过（规划 96），`cargo build --workspace` 0 warning。
+
+**五例前后对照**（`palpa plan --site <fixture>`，原文件未改动）
+
+| 输入 | 修复前 | 修复后 |
+|---|---|---|
+| depth-500 | feasible（3 案） | **infeasible** `DOOR_OPENING_OUT_OF_ROOM`，缺口 300 mm（required 800 / available 500） |
+| depth-799 | feasible（3 案） | **infeasible** 同码，缺口 1 mm（799） |
+| depth-800 | feasible（3 案） | **feasible，保留 3 案**（含等号，开启区贴远端墙） |
+| gap-1 | feasible（3 案） | **unsupported** `CORRIDOR_NOT_CONNECTED`，间隙 1 mm（走廊边 -1 / 带边 0） |
+| gap-5000 | feasible（3 案） | **unsupported** 同码，间隙 5000 mm |
+
+**实现**
+
+- **必要条件**（[lib.rs](../crates/palpa-plan/src/lib.rs) `precheck`）：`DOOR_OPENING_OUT_OF_ROOM` 在带宽/带长检查之后判定，门扇开启区进深 `door_mm` 不得超过房间进深，含等号；报告全部房间 ID、`door`、required/available/deficit 与 `leaf_depth_mm`/`room_depth_mm` 证据。`CORRIDOR_NOT_CONNECTED` 用 `1e-6` 只吸收浮点噪声，1 mm 间隙照报；走廊越过 `south_y` 时 `CORRIDOR_OVERLAPS_BAND`（解析器更早已拒，直构 `Band` 由 precheck 兜底）。
+- **实际包含**（同文件 `verify_candidate`）：按候选几何逐门核对开启区是否落在房间矩形内（0.5 mm 容差），因此**绕过 precheck 的改动候选仍被拒**；测试 `a_tampered_candidate_is_refused_by_the_delivery_check` 用 800 深的可行候选 + 500 深的带直接调 `verify_for_delivery`，得到同码缺口 300 mm。
+- **来源几何**（[site.rs](../crates/palpa-plan/src/site.rs) `complete_draft`）：`BOUNDARY_FIELDS = {x0, x1, south_y, depth_mm, window}` 在草案里已有非空值时不得被 `fill` 改写，返回 `DRAFT_BOUNDARY_CHANGED` 并提示从当前重建重新生成草案（旧确认随之失效）；同值重试（含 `1900` 与 `1900.0`）保持幂等，只补缺失字段的补齐照常通过。
+- **GUI**（[main.rs](../crates/palpa-gui/src/main.rs) `plan_seed_from`）：只有轴对齐矩形（面积与包围盒误差 ≤0.1 %）能作为带；L 形房间直接拒绝并在页签提示「包围盒不等于真实边界」。测试 `a_non_rectangular_room_cannot_seed_a_band`。
+
+**回归**　16 个 fixture 矩阵全对（review 5 / v12 6 / v13 5）；A–F 六例照旧；旧断言未改（含 door-2000 仍先报 `BAND_TOO_SHORT`，故新检查排在其后）。
+
+**未覆盖**　P1：`space.rs` 以「中点在外、穿过选区的长墙」对照「完全在外的墙」仍未做（`RefusedObject` 目前只有一个代表点，需要补几何范围）；`mcp.rs` 提交后立即退出再导出得到 `JOB_RESULT_MISSING`，重启后的显式重跑关联语义未验证。真实 Antara 宿主与人工标注盲测仍各自待验收，不能由本地结果推断通过。
+
+---
 
 ## 第三批
 

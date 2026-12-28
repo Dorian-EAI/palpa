@@ -11,7 +11,7 @@ use crate::{Band, Candidate, Demand, Issue, Lock, Outcome, PlacedRoom};
 const PANEL_W: f64 = 540.0;
 const PAD: f64 = 24.0;
 const GAP: f64 = 18.0;
-const TITLE_H: f64 = 62.0;
+const TITLE_H: f64 = 80.0;
 const LINE_H: f64 = 15.0;
 
 struct Scene {
@@ -86,14 +86,51 @@ struct Panel<'a> {
     caption: Vec<String>,
 }
 
+/// Delivery status of a sheet (PRD F6): a draft carries a watermark, and only a
+/// formal selection — reviewed, with a selection record — may drop it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SheetStamp {
+    Draft { reason: String },
+    Confirmed { selection: String },
+}
+
+impl SheetStamp {
+    pub fn draft(reason: impl Into<String>) -> SheetStamp {
+        SheetStamp::Draft {
+            reason: reason.into(),
+        }
+    }
+
+    pub fn confirmed(selection: impl Into<String>) -> SheetStamp {
+        SheetStamp::Confirmed {
+            selection: selection.into(),
+        }
+    }
+
+    pub fn is_confirmed(&self) -> bool {
+        matches!(self, SheetStamp::Confirmed { .. })
+    }
+}
+
+impl Default for SheetStamp {
+    fn default() -> SheetStamp {
+        SheetStamp::Draft {
+            reason: "未选案".into(),
+        }
+    }
+}
+
 /// Render the sheet for one case. `title` names the case (A, B, …); locked
 /// outlines are drawn on the baseline so the lock state travels with the sheet.
+/// `stamp` decides whether the sheet is a watermarked draft or a reviewed
+/// selection (PRD F6).
 pub fn sheet_svg(
     outcome: &Outcome,
     demand: &Demand,
     band: &Band,
     locks: &[Lock],
     title: &str,
+    stamp: &SheetStamp,
 ) -> String {
     let scale = PANEL_W / (band.x1 - band.x0);
     let scene = Scene {
@@ -237,6 +274,29 @@ pub fn sheet_svg(
         esc(title)
     ));
 
+    // Status line: a draft says so in the header as well as in the watermark.
+    let (badge, badge_fill, subtitle) = match stamp {
+        SheetStamp::Draft { reason } => (
+            "草案 · DRAFT",
+            "#b45309",
+            format!("{reason} · 此图仅供审阅，不得作为正式成果"),
+        ),
+        SheetStamp::Confirmed { selection } => (
+            "已复核 · 选案",
+            "#15803d",
+            format!("独立复核通过 · 选择记录 {selection}"),
+        ),
+    };
+    svg.push_str(&format!(
+        "<text x=\"{:.0}\" y=\"26\" font-size=\"12\" font-weight=\"600\" fill=\"{badge_fill}\" text-anchor=\"end\">{}</text>\n",
+        sheet_w - PAD,
+        esc(badge)
+    ));
+    svg.push_str(&format!(
+        "<text x=\"{PAD}\" y=\"46\" font-size=\"11\" fill=\"#475569\">{}</text>\n",
+        esc(&subtitle)
+    ));
+
     for (i, panel) in panels.iter().enumerate() {
         let tx = PAD + i as f64 * (PANEL_W + GAP);
         let ty = TITLE_H;
@@ -255,6 +315,16 @@ pub fn sheet_svg(
             tx,
             TITLE_H,
             content_h,
+        ));
+    }
+    // Draft watermark last, so it covers the panels: a screenshot of a draft is
+    // still a draft (PRD F6). Low opacity keeps room labels readable.
+    if !stamp.is_confirmed() {
+        let cx = sheet_w / 2.0;
+        let cy = TITLE_H + content_h / 2.0;
+        let size = (sheet_w / 16.0).clamp(44.0, 88.0);
+        svg.push_str(&format!(
+            "<text x=\"{cx:.0}\" y=\"{cy:.0}\" transform=\"rotate(-18 {cx:.0} {cy:.0})\" text-anchor=\"middle\" font-size=\"{size:.0}\" font-weight=\"700\" letter-spacing=\"8\" fill=\"#0f172a\" opacity=\"0.10\">草案 · DRAFT</text>\n"
         ));
     }
     svg.push_str("</svg>\n");
@@ -714,6 +784,7 @@ mod tests {
             &band,
             std::slice::from_ref(&lock),
             "D",
+            &SheetStamp::default(),
         );
         assert!(svg.contains("锁 lock:P"), "lock outline labelled");
         assert!(svg.contains("LOCK_CONFLICT"), "conflict stated");
@@ -723,7 +794,7 @@ mod tests {
     fn a_feasible_sheet_draws_baseline_and_candidates() {
         let (demand, band) = prd_case((4000.0, 3900.0, 3900.0));
         let outcome = solve(&demand, &band);
-        let svg = sheet_svg(&outcome, &demand, &band, &[], "A");
+        let svg = sheet_svg(&outcome, &demand, &band, &[], "A", &SheetStamp::default());
         assert!(svg.starts_with("<svg"), "valid SVG root");
         assert!(svg.contains("Palpa"), "title");
         assert!(svg.contains("现状"), "baseline panel");
@@ -750,7 +821,7 @@ mod tests {
             y1: 0.0,
         }];
         let outcome = solve(&demand, &band);
-        let svg = sheet_svg(&outcome, &demand, &band, &[], "E");
+        let svg = sheet_svg(&outcome, &demand, &band, &[], "E", &SheetStamp::default());
         assert!(svg.contains("CORRIDOR_BLOCKED"));
         assert!(svg.contains("D1 不可达"), "blocked door marked");
         assert!(svg.contains("D2 不可达"));
@@ -775,10 +846,33 @@ mod tests {
                 time_limit_ms: None,
             },
         );
-        let svg = sheet_svg(&outcome, &demand, &band, &[], "F");
+        let svg = sheet_svg(&outcome, &demand, &band, &[], "F", &SheetStamp::default());
         assert!(svg.contains("unknown"));
         assert!(svg.contains("1 / 6"));
         assert!(svg.contains("无无解证明"));
+    }
+
+    #[test]
+    fn a_draft_sheet_is_watermarked_and_a_selection_is_not() {
+        let (demand, band) = prd_case((4000.0, 3900.0, 3900.0));
+        let outcome = solve(&demand, &band);
+        let draft = sheet_svg(&outcome, &demand, &band, &[], "A", &SheetStamp::draft("未选案"));
+        assert!(draft.contains("草案 · DRAFT"), "watermark drawn");
+        assert!(draft.contains("不得作为正式成果"), "draft is stated in words");
+        assert!(draft.contains("opacity=\"0.10\""), "watermark is a translucent overlay");
+
+        let confirmed = sheet_svg(
+            &outcome,
+            &demand,
+            &band,
+            &[],
+            "A",
+            &SheetStamp::confirmed("job-7#2"),
+        );
+        assert!(confirmed.contains("已复核 · 选案"), "selection badge");
+        assert!(confirmed.contains("job-7#2"), "selection record named");
+        assert!(!confirmed.contains("草案 · DRAFT"), "no watermark on a selection");
+        assert!(!confirmed.contains("opacity=\"0.10\""), "no overlay on a selection");
     }
 
     #[test]

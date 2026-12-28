@@ -161,6 +161,42 @@ pub enum SymTool {
     ElevValueEdit,
 }
 
+/// Selection-based standard-CAD text edits (bucket G in CATALOG-321-INVENTORY).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextOp {
+    SnapRotation,
+    ConvertKind,
+    Merge,
+    T2S,
+    EqualHeight,
+    AddFrame,
+    Swap,
+    CutMid,
+    Extract,
+}
+
+/// Selection-based line edits (剖面加粗 / 扶手接头).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineOp {
+    ConnectHandrail,
+    BoldCenter,
+    BoldInward,
+    BoldClear,
+}
+
+/// Immediate site tools (counts / renumber / outline / coordinate table).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SiteOp {
+    BuildOutline,
+    ParkingStatistic,
+    ParkingNumber,
+    ParkingDelete,
+    TreeCount,
+    RedLineBack,
+    CoordSheet,
+    HatchArea,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WiredCommand {
     Dialog(DialogKind),
@@ -206,6 +242,20 @@ pub enum WiredCommand {
     AlignSymbols,
     /// 标高对齐（本次放置的标高符号对齐基准 Y）。
     AlignElevations,
+    /// 对齐/间距（选中图元按外接框平移）。
+    Align(crate::ops2d::AlignMode),
+    /// 文字工具（选中 TEXT/MTEXT 的普通 CAD 编辑）。
+    Text(TextOp),
+    /// 直线工具（剖面加粗/扶手接头）。
+    Line(LineOp),
+    /// 取点生成的标准 CAD 工具（剖面局部构件 / 场地布置 / 曲线文字），值为命令别名。
+    Tool2d(&'static str),
+    /// 场地统计/编号/轮廓等立即命令。
+    Site(SiteOp),
+    /// 原生房间按位置重排编号（写 TCH_SPACE s150）。
+    RoomRenumber,
+    /// 道路圆角（选两条直线 + 半径弹窗，普通几何）。
+    FilletRoad,
 }
 
 /// Map a T20V8 command alias to its wired handler. Parameter-window aliases
@@ -213,11 +263,13 @@ pub enum WiredCommand {
 /// wall parameter window, TOpening / 门窗参数 the opening window).
 pub fn wired(command: &str) -> Option<WiredCommand> {
     match command {
-        "TgWall" | "TChHeight" | "TWallThick" => {
+        "TgWall" | "TChHeight" | "TWallThick" | "TChEWallHeight" | "TExtThick" => {
             Some(WiredCommand::Dialog(DialogKind::Wall))
         }
         "TOpening" | "TEWPara" => Some(WiredCommand::Dialog(DialogKind::Opening)),
-        "TGColumn" => Some(WiredCommand::Dialog(DialogKind::Column)),
+        "TGColumn" | "TCornColu" | "TFortiColu" | "TPolyColu" => {
+            Some(WiredCommand::Dialog(DialogKind::Column))
+        }
         "TRStair" => Some(WiredCommand::Dialog(DialogKind::Stair)),
         "TObjinfo" => Some(WiredCommand::ObjectInfo),
         "TObjEdit" => Some(WiredCommand::ObjectEdit),
@@ -251,6 +303,67 @@ pub fn wired(command: &str) -> Option<WiredCommand> {
         "TResColor" => Some(WiredCommand::RestoreColorView),
         "TSymbAlign" => Some(WiredCommand::AlignSymbols),
         "TArrangeElev" => Some(WiredCommand::AlignElevations),
+        "ALXLEFT" => Some(WiredCommand::Align(crate::ops2d::AlignMode::Left)),
+        "ALXRIGHT" => Some(WiredCommand::Align(crate::ops2d::AlignMode::Right)),
+        "ALXMID" => Some(WiredCommand::Align(crate::ops2d::AlignMode::HCenter)),
+        "ALYTOP" => Some(WiredCommand::Align(crate::ops2d::AlignMode::Top)),
+        "ALYBOTTOM" => Some(WiredCommand::Align(crate::ops2d::AlignMode::Bottom)),
+        "ALYMID" => Some(WiredCommand::Align(crate::ops2d::AlignMode::VCenter)),
+        "HoriDistribution" => Some(WiredCommand::Align(crate::ops2d::AlignMode::DistributeH)),
+        "VertDistribution" => Some(WiredCommand::Align(crate::ops2d::AlignMode::DistributeV)),
+        "TTextAdjust" => Some(WiredCommand::Text(TextOp::SnapRotation)),
+        "TTextConv" => Some(WiredCommand::Text(TextOp::ConvertKind)),
+        "TTextMerge" => Some(WiredCommand::Text(TextOp::Merge)),
+        "TBIG5_GB" => Some(WiredCommand::Text(TextOp::T2S)),
+        "TEqualTextHeight" => Some(WiredCommand::Text(TextOp::EqualHeight)),
+        "TTextAddFrame" => Some(WiredCommand::Text(TextOp::AddFrame)),
+        "TTextExchange" => Some(WiredCommand::Text(TextOp::Swap)),
+        "TTextCut" => Some(WiredCommand::Text(TextOp::CutMid)),
+        "TTextraText" => Some(WiredCommand::Text(TextOp::Extract)),
+        "TConnectHandRail" => Some(WiredCommand::Line(LineOp::ConnectHandrail)),
+        "sltoplc2" => Some(WiredCommand::Line(LineOp::BoldCenter)),
+        "sltopli2" => Some(WiredCommand::Line(LineOp::BoldInward)),
+        "pltosl" => Some(WiredCommand::Line(LineOp::BoldClear)),
+        "sdwall" => Some(WiredCommand::Tool2d("sdwall")),
+        "sdfloor" => Some(WiredCommand::Tool2d("sdfloor")),
+        "sfloor1" => Some(WiredCommand::Tool2d("sfloor1")),
+        "sbeam" => Some(WiredCommand::Tool2d("sbeam")),
+        "TSectWin" => Some(WiredCommand::Tool2d("TSectWin")),
+        "MCGL" => Some(WiredCommand::Tool2d("MCGL")),
+        "sroof" => Some(WiredCommand::Tool2d("sroof")),
+        "TSectStair" => Some(WiredCommand::Tool2d("TSectStair")),
+        "rltplib" => Some(WiredCommand::Tool2d("rltplib")),
+        "handrail" => Some(WiredCommand::Tool2d("handrail")),
+        "handrail1" => Some(WiredCommand::Tool2d("handrail1")),
+        "TCurveText" => Some(WiredCommand::Tool2d("TCurveText")),
+        "TDriftLabel" => Some(WiredCommand::Tool2d("TDriftLabel")),
+        "DrawRedLine" => Some(WiredCommand::Tool2d("DrawRedLine")),
+        "TRoad" => Some(WiredCommand::Tool2d("TRoad")),
+        "TRoadElev" => Some(WiredCommand::Tool2d("TRoadElev")),
+        "TRoadGrade" => Some(WiredCommand::Tool2d("TRoadGrade")),
+        "TRoadWideDim" => Some(WiredCommand::Tool2d("TRoadWideDim")),
+        "TArcRadDim" => Some(WiredCommand::Tool2d("TArcRadDim")),
+        "TUndergroundRamp" => Some(WiredCommand::Tool2d("TUndergroundRamp")),
+        "TParkingSpace" => Some(WiredCommand::Tool2d("TParkingSpace")),
+        "TMultTree" => Some(WiredCommand::Tool2d("TMultTree")),
+        "TSingleTree" => Some(WiredCommand::Tool2d("TSingleTree")),
+        "tlandscape" => Some(WiredCommand::Tool2d("tlandscape")),
+        "tzele" => Some(WiredCommand::Tool2d("tzele")),
+        "TCOORDGRID" => Some(WiredCommand::Tool2d("TCOORDGRID")),
+        "TWINDROSE" => Some(WiredCommand::Tool2d("TWINDROSE")),
+        "TLayoutLegend" => Some(WiredCommand::Tool2d("TLayoutLegend")),
+        "TTreeNameLable" => Some(WiredCommand::Tool2d("TTreeNameLable")),
+        "TLStair" => Some(WiredCommand::Tool2d("TLStair")),
+        "TBuildOutLine" => Some(WiredCommand::Site(SiteOp::BuildOutline)),
+        "TParkingStatistic" => Some(WiredCommand::Site(SiteOp::ParkingStatistic)),
+        "TParkingNumber" => Some(WiredCommand::Site(SiteOp::ParkingNumber)),
+        "TParkingDelete" => Some(WiredCommand::Site(SiteOp::ParkingDelete)),
+        "TTreeCount" => Some(WiredCommand::Site(SiteOp::TreeCount)),
+        "TRedLineBack" => Some(WiredCommand::Site(SiteOp::RedLineBack)),
+        "TCoordSheet" => Some(WiredCommand::Site(SiteOp::CoordSheet)),
+        "THatchArea" => Some(WiredCommand::Site(SiteOp::HatchArea)),
+        "TSortSpace" => Some(WiredCommand::RoomRenumber),
+        "filroad" => Some(WiredCommand::FilletRoad),
         _ => None,
     }
 }
@@ -1911,7 +2024,7 @@ mod tests {
             .filter(|c| wired(&c.command).is_some())
             .count();
         assert_eq!(wired("TSaveAs"), Some(WiredCommand::ExportDxfNow));
-        assert_eq!(count, 39, "39 条原生/参数/符号/房间命令接入（其余另有 50+ 条内置 CAD 等价转发）");
+        assert_eq!(count, 105, "105 条原生/参数/房间/2D 工具/场地命令接入");
     }
 
     #[test]

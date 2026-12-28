@@ -10,6 +10,7 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bucket {
     /// Basic CAD equivalent exists in CADCraft's registry, not yet forwarded.
+    #[allow(dead_code)]
     Forward,
     /// Target TCH class has a confirmed closed schema; native write-back is actionable.
     NativeReady,
@@ -74,9 +75,6 @@ pub const ROWS: &[Triage] = &[
     Triage { alias: "TAxisDote", bucket: Bucket::Geometry, reason: "把轴线图层/图元线型改为点划线（改线型属性）" },
     Triage { alias: "TMutiLabel", bucket: Bucket::Geometry, reason: "一轴多号：同一轴线生成多个轴号圈文字" },
     Triage { alias: "TChAxisNo", bucket: Bucket::Geometry, reason: "主轴号↔附轴号样式转换（文字/圈图元）" },
-    Triage { alias: "TCornColu", bucket: Bucket::NativeReady, reason: "角柱：TCH_COLUMN 已闭合，可在墙转角克隆柱实例并写截面/转角" },
-    Triage { alias: "TFortiColu", bucket: Bucket::NativeReady, reason: "构造柱：克隆 TCH_COLUMN 并写矩形截面与柱高（对话框 5034 构造柱参数）" },
-    Triage { alias: "TPolyColu", bucket: Bucket::NativeReady, reason: "异形柱：TCH_COLUMN 的 o*_pt* 顶点轮廓已可缩放/旋转并原生写回" },
     Triage { alias: "TAlignColu", bucket: Bucket::NativeReady, reason: "柱齐墙边：按相邻 TCH_WALL 边线平移 TCH_COLUMN 插入点并写回" },
     Triage { alias: "TLabelMerge", bucket: Bucket::Geometry, reason: "轴号组合：多轴号合成组合标签（普通文字/圆圈排版）" },
     // 墙体
@@ -86,9 +84,7 @@ pub const ROWS: &[Triage] = &[
     Triage { alias: "TFixWall", bucket: Bucket::NativeReady, reason: "修墙角：对相邻原生墙轴线/面线做二维修剪再写回（算法中工作量）" },
     Triage { alias: "TAdjWallBase", bucket: Bucket::NativeReady, reason: "基线对齐：平移 TCH_WALL 使轴线对齐基线并写回坐标" },
     Triage { alias: "TAlignWall", bucket: Bucket::NativeReady, reason: "边线对齐：平移 TCH_WALL 使墙边线对齐指定线（改原生轴线）" },
-    Triage { alias: "TExtThick", bucket: Bucket::NativeReady, reason: "改外墙厚：先识别/指定外墙，再写 v9 d190/d198 或原地拉伸面线" },
     Triage { alias: "TAddInsulate", bucket: Bucket::Geometry, reason: "墙柱保温：沿墙/柱外缘偏移生成保温层双线普通图元（无原生保温类）" },
-    Triage { alias: "TChEWallHeight", bucket: Bucket::NativeReady, reason: "改外墙高：对识别出的外墙写 TCH_WALL 墙高（v9 d1a0 或 blob 0x3d）" },
     Triage { alias: "TShapeWall", bucket: Bucket::ThreeD, reason: "异型立面：墙面非矩形立面轮廓属三维墙面造型（TDbWallPatch）" },
     Triage { alias: "TDelWallShape", bucket: Bucket::ThreeD, reason: "矩形立面：清除墙面异型轮廓还原矩形，依赖 TDbWallPatch/三维墙面" },
     Triage { alias: "TUcsWall", bucket: Bucket::ThreeD, reason: "墙面 UCS：三维墙面局部坐标系（CADCraft 亦无 UCS 命令）" },
@@ -128,7 +124,6 @@ pub const ROWS: &[Triage] = &[
     Triage { alias: "TOpeningLib", bucket: Bucket::Library, reason: "门窗库：门窗构件库浏览器（外部库文件）" },
     // 房间屋顶
     Triage { alias: "TShareArea", bucket: Bucket::NativeReady, reason: "公摊面积：TCH_SPACE.v9 房间编号/名称/面积已闭合，可分摊并写回原生字段" },
-    Triage { alias: "TSortSpace", bucket: Bucket::NativeReady, reason: "房间排序：按面积/编号重排并写 TCH_SPACE 的 s150 编号" },
     Triage { alias: "TProjectArea", bucket: Bucket::Geometry, reason: "住宅面积：读 TCH_SPACE 汇总套内/公摊出普通线+文字表（对话框 5195）" },
     Triage { alias: "TKickBoard", bucket: Bucket::Geometry, reason: "加踢脚线：沿 TCH_SPACE 边界多边形内偏移生成踢脚线图元" },
     Triage { alias: "TSan", bucket: Bucket::Library, reason: "布置洁具：卫生间洁具图块库构件+布置规则（外部图库）" },
@@ -144,7 +139,6 @@ pub const ROWS: &[Triage] = &[
     Triage { alias: "TRoofOutLet", bucket: Bucket::Geometry, reason: "屋面排水：屋面分水线/坡向箭头普通图元（对话框 40395）" },
     Triage { alias: "TDevideRoom", bucket: Bucket::NativeReady, reason: "房间分格：拆分并改写 TCH_SPACE 边界多边形 poly1b0 写回原生对象" },
     // 楼梯其他
-    Triage { alias: "TLStair", bucket: Bucket::NativeReady, reason: "直线梯段：TCH_LINESTAIR schema 已闭合（ARX 已验证），可克隆/原生写回" },
     Triage { alias: "TAStair", bucket: Bucket::Geometry, reason: "圆弧梯段：扇形踏步平面几何普通图元（TDbArcStair schema 未闭合）" },
     Triage { alias: "TCStair", bucket: Bucket::Geometry, reason: "任意梯段：任意折线梯段平面几何普通图元（对话框 5015）" },
     Triage { alias: "THandRail", bucket: Bucket::NativeReady, reason: "添加扶手：TCH_HANDRAIL schema 已闭合，沿梯段/平台生成原生扶手或几何" },
@@ -177,38 +171,11 @@ pub const ROWS: &[Triage] = &[
     // 剖面
     Triage { alias: "TBudSect", bucket: Bucket::ThreeD, reason: "建筑剖面：从三维建筑模型剖切投影生成（TDbSection 等）" },
     Triage { alias: "TObjSect", bucket: Bucket::ThreeD, reason: "构件剖面：三维构件剖切投影" },
-    Triage { alias: "sdwall", bucket: Bucket::Geometry, reason: "画剖面墙：剖面墙双线+填充普通图元" },
-    Triage { alias: "sdfloor", bucket: Bucket::Geometry, reason: "双线楼板：剖面楼板双线+填充普通图元" },
-    Triage { alias: "sfloor1", bucket: Bucket::Geometry, reason: "预制楼板：楼板分块剖面图元（普通几何）" },
-    Triage { alias: "sbeam", bucket: Bucket::Geometry, reason: "加剖断梁：剖断梁剖面图元（普通几何）" },
-    Triage { alias: "TSectWin", bucket: Bucket::Geometry, reason: "剖面门窗：剖面门窗图例图元（普通线+填充；样式对话框 5056）" },
-    Triage { alias: "MCGL", bucket: Bucket::Geometry, reason: "门窗过梁：过梁剖面矩形图元" },
-    Triage { alias: "sroof", bucket: Bucket::Geometry, reason: "剖面檐口：檐口剖面线条图元" },
-    Triage { alias: "TSectStair", bucket: Bucket::Geometry, reason: "参数楼梯（剖面）：踏步/梯段剖面几何生成（普通图元）" },
-    Triage { alias: "rltplib", bucket: Bucket::Geometry, reason: "参数栏杆：栏杆剖面/立面图元生成（普通线）" },
-    Triage { alias: "handrail", bucket: Bucket::Geometry, reason: "楼梯栏杆：栏杆剖面图元生成（普通几何）" },
-    Triage { alias: "handrail1", bucket: Bucket::Geometry, reason: "楼梯拦板：栏板剖面图元生成（普通几何）" },
-    Triage { alias: "TConnectHandRail", bucket: Bucket::Geometry, reason: "扶手接头：扶手接头线段求交修整（普通几何）" },
-    Triage { alias: "sltoplc2", bucket: Bucket::Geometry, reason: "居中加粗：改剖面中心线线宽（普通属性）" },
-    Triage { alias: "sltopli2", bucket: Bucket::Geometry, reason: "向内加粗：加粗剖面线（偏移/线宽，普通图元）" },
-    Triage { alias: "pltosl", bucket: Bucket::Geometry, reason: "取消加粗：恢复原线宽（普通属性）" },
     // 文字表格
-    Triage { alias: "TTextAdjust", bucket: Bucket::Geometry, reason: "转角自纠：按文字夹角修正 TCH_TEXT/普通 TEXT 转角与对齐（普通属性）" },
-    Triage { alias: "TTextConv", bucket: Bucket::Geometry, reason: "文字转化：TEXT/MTEXT/TCH_TEXT 间转换（普通文字读写）" },
-    Triage { alias: "TTextMerge", bucket: Bucket::Geometry, reason: "文字合并：多行单行文字合并为一个多行文字（普通文字）" },
-    Triage { alias: "TSplitSheet", bucket: Bucket::Forward, reason: "转发 CADCraft TABLE 的 table.break（交互选表格后按高度拆分；仅对 CADCraft 原生 TABLE 生效，天正原生表格对象不适用）" },
     Triage { alias: "TMergeSheet", bucket: Bucket::NativeBlocked, reason: "合并表格：天正表格为原生 TDbSheet（schema 未闭合）；CADCraft 无整表合并命令" },
-    Triage { alias: "TBIG5_GB", bucket: Bucket::Geometry, reason: "繁简转换：按内置简繁映射表替换文字（普通文字）" },
-    Triage { alias: "TEqualTextHeight", bucket: Bucket::Geometry, reason: "统一字高：批量设 TEXT/MTEXT/TCH_TEXT 字高（普通文字属性；对话框 9013）" },
     Triage { alias: "TWordLib", bucket: Bucket::Library, reason: "专业词库：外部词库文件 usr_vocable.txt 管理" },
-    Triage { alias: "TTextAddFrame", bucket: Bucket::Geometry, reason: "文字加框：按文字外接框生成矩形/多段线图元" },
-    Triage { alias: "TTextExchange", bucket: Bucket::Geometry, reason: "文字互换：两处文字内容互换（普通文字读写）" },
     Triage { alias: "TTextChangeAlign", bucket: Bucket::Geometry, reason: "调字基点：调整文字对齐基点/插入点（普通属性）" },
-    Triage { alias: "TTextCut", bucket: Bucket::Geometry, reason: "文字打断：在指定点把单行文字拆成两段（普通文字）" },
-    Triage { alias: "TCurveText", bucket: Bucket::Geometry, reason: "曲线文字：沿弧线逐字旋转排布单行文字（普通文字图元）" },
-    Triage { alias: "TDriftLabel", bucket: Bucket::Geometry, reason: "轴号示意：轴号示意符号（普通圆+文字图元）" },
     Triage { alias: "TTextAtrExc", bucket: Bucket::Geometry, reason: "属字转换：块属性↔文字互转（普通图元/属性读写）" },
-    Triage { alias: "TTextraText", bucket: Bucket::Geometry, reason: "文字提取：提取图中文字到列表/剪贴板（只读遍历）" },
     Triage { alias: "Sheet2Word", bucket: Bucket::Library, reason: "转出 Word：需生成 .docx 排版文档（外部格式）" },
     Triage { alias: "Word2Sheet", bucket: Bucket::Library, reason: "读入 Word：需解析 .docx 并转表格（外部格式）" },
     Triage { alias: "Sheet2Excel", bucket: Bucket::Library, reason: "转出 Excel：需生成 .xlsx 表格（外部格式）" },
@@ -247,7 +214,6 @@ pub const ROWS: &[Triage] = &[
     Triage { alias: "TGroupFloor", bucket: Bucket::ThreeD, reason: "三维组合：多楼层三维模型组合（依赖工程管理与三维模型；对话框 173 楼层组合）" },
     Triage { alias: "TMaxVport", bucket: Bucket::Geometry, reason: "视口放大：放大当前布局视口显示（视图/视口操作，非原生对象）" },
     Triage { alias: "TResVport", bucket: Bucket::Geometry, reason: "视口恢复：恢复上一视口显示" },
-    Triage { alias: "TSaveView", bucket: Bucket::Forward, reason: "转发 Named Views：VIEW 保存命名视图（含可选图层快照）" },
     Triage { alias: "TUcsElev", bucket: Bucket::ThreeD, reason: "设置立面：立面观察方向/立面坐标系（三维）" },
     Triage { alias: "TCamLocator", bucket: Bucket::ThreeD, reason: "定位观察：相机定位观察（三维视图）" },
     Triage { alias: "GJKW", bucket: Bucket::Library, reason: "构件库：天正构件库浏览器（外部库资源）" },
@@ -257,9 +223,6 @@ pub const ROWS: &[Triage] = &[
     Triage { alias: "TVrCamera", bucket: Bucket::ThreeD, reason: "虚拟漫游：三维虚拟漫游" },
     Triage { alias: "TPathVideo", bucket: Bucket::ThreeD, reason: "环绕动画：三维环绕漫游视频输出（对话框 5029）" },
     Triage { alias: "TWalkVideo", bucket: Bucket::ThreeD, reason: "穿梭动画：三维穿梭漫游视频输出（对话框 5045）" },
-    Triage { alias: "TMkHide", bucket: Bucket::Forward, reason: "转发 HIDEOBJECTS（隐藏所选对象，本会话生效）" },
-    Triage { alias: "TLocVis", bucket: Bucket::Forward, reason: "转发 ISOLATEOBJECTS（只显示所选对象，本会话生效）" },
-    Triage { alias: "TUnHide", bucket: Bucket::Forward, reason: "转发 UNISOLATEOBJECTS（恢复被隐藏/隔离的对象）" },
     Triage { alias: "TSelObj", bucket: Bucket::Geometry, reason: "对象选择：按 Palpa 对象类型/图层/特性筛选已有 TchObject 列表（CADCraft QSELECT 无交互命令行）" },
     Triage { alias: "TInplaceEdit", bucket: Bucket::Geometry, reason: "在位编辑：编辑块参照内图元（CADCraft 无块编辑器，需自实现块内编辑，工作量 L；对话框 5102）" },
     Triage { alias: "FillImage", bucket: Bucket::Geometry, reason: "图片填充：把图片读入并作为填充/贴图放入闭合区域（需图像读写与渲染，工作量 L）" },
@@ -269,16 +232,6 @@ pub const ROWS: &[Triage] = &[
     Triage { alias: "TPolyBool", bucket: Bucket::ThreeD, reason: "布尔运算：三维实体布尔（CADCraft 仅二维 region 布尔，不等价）" },
     Triage { alias: "tlinebk", bucket: Bucket::Geometry, reason: "交点打断：在交点处打断直线/多段线（二维求交算法，非原生）" },
     Triage { alias: "TChDash", bucket: Bucket::Geometry, reason: "虚实变换：切换选定图元线型（实线/虚线，改图元线型属性）" },
-    Triage { alias: "ALXLEFT", bucket: Bucket::Geometry, reason: "水平齐左：按外接框把选中对象左对齐（二维平移）" },
-    Triage { alias: "ALXRIGHT", bucket: Bucket::Geometry, reason: "水平齐右：按外接框右对齐（二维平移）" },
-    Triage { alias: "ALXMID", bucket: Bucket::Geometry, reason: "水平齐中：按外接框水平居中对齐（二维平移）" },
-    Triage { alias: "ALYTOP", bucket: Bucket::Geometry, reason: "垂直齐顶：按外接框顶对齐（二维平移）" },
-    Triage { alias: "ALYBOTTOM", bucket: Bucket::Geometry, reason: "垂直齐底：按外接框底对齐（二维平移）" },
-    Triage { alias: "ALYMID", bucket: Bucket::Geometry, reason: "垂直齐中：按外接框垂直居中对齐（二维平移）" },
-    Triage { alias: "HoriDistribution", bucket: Bucket::Geometry, reason: "水平间距：按外接框水平等间距分布（二维平移）" },
-    Triage { alias: "VertDistribution", bucket: Bucket::Geometry, reason: "垂直间距：按外接框垂直等间距分布（二维平移）" },
-    Triage { alias: "ParallelEnt", bucket: Bucket::Forward, reason: "转发 OFFSET（通过点模式：选直线→T/Through→指定通过点，画已知直线的平行线）" },
-    Triage { alias: "TModElev", bucket: Bucket::Forward, reason: "转发 FLATTEN（Z 归零、三维多段线转二维多段线）" },
     Triage { alias: "TSeOutline", bucket: Bucket::Geometry, reason: "搜索轮廓：由所选闭合图元搜索外轮廓生成多段线（二维轮廓算法；CADCraft BOUNDARY 为内点拾取，语义不同）" },
     Triage { alias: "TCutDrawing", bucket: Bucket::Geometry, reason: "图形切割：沿切割线拆分/裁剪图元（二维几何切割）" },
     // 图块图案
@@ -315,31 +268,6 @@ pub const ROWS: &[Triage] = &[
     Triage { alias: "TWalkWayEvacuatepath", bucket: Bucket::Library, reason: "走道路径：走道疏散路径分析（TDbEvacuationPath，对话框 40272）" },
     // 场地布置
     Triage { alias: "TConvertReliefmap", bucket: Bucket::Geometry, reason: "转地形图：由离散高程点/等高线生成地形图图元（读图元+二维生成，工作量 L）" },
-    Triage { alias: "DrawRedLine", bucket: Bucket::Geometry, reason: "场地红线：绘制闭合红线多段线/填充（普通图元）" },
-    Triage { alias: "TRoad", bucket: Bucket::Geometry, reason: "道路绘制：由道路中心线生成边线/交叉圆角（2D 参数化几何）" },
-    Triage { alias: "filroad", bucket: Bucket::Geometry, reason: "道路圆角：交叉口边线圆角（2D 几何圆角）" },
-    Triage { alias: "TRoadElev", bucket: Bucket::Geometry, reason: "道路标高：沿道路放置标高符号（复用已实现之标高标准符号）" },
-    Triage { alias: "TRoadGrade", bucket: Bucket::Geometry, reason: "道路坡度：坡度箭头+百分比文字（普通图元）" },
-    Triage { alias: "TArcRadDim", bucket: Bucket::Geometry, reason: "道路半径：圆弧半径标注（普通标注/文字）" },
-    Triage { alias: "TRoadWideDim", bucket: Bucket::Geometry, reason: "路宽标注：道路宽度标注（普通标注/文字）" },
-    Triage { alias: "TUndergroundRamp", bucket: Bucket::Geometry, reason: "地下坡道：坡道平面图元+标高（普通几何）" },
-    Triage { alias: "TParkingSpace", bucket: Bucket::Geometry, reason: "车位布置：沿路径/区域布置车位矩形（普通图元）" },
-    Triage { alias: "TParkingStatistic", bucket: Bucket::Geometry, reason: "车位统计：统计车位数量/面积并出表（读图元）" },
-    Triage { alias: "TParkingDelete", bucket: Bucket::Geometry, reason: "删除车位：删除车位图元" },
-    Triage { alias: "TMultTree", bucket: Bucket::Geometry, reason: "成片布树：按区域/行列布置树木符号（内建简单树符号，普通图元）" },
-    Triage { alias: "TSingleTree", bucket: Bucket::Geometry, reason: "任意布树：单株树木符号放置（普通图元）" },
-    Triage { alias: "tlandscape", bucket: Bucket::Geometry, reason: "绘景观路：景观路径图元绘制（普通几何）" },
-    Triage { alias: "tzele", bucket: Bucket::Geometry, reason: "总图标高：总图标高符号（复用已实现之标高符号生成器）" },
-    Triage { alias: "TCOORDGRID", bucket: Bucket::Geometry, reason: "坐标网格：绘制带坐标文字的网格（普通线+文字）" },
-    Triage { alias: "TWINDROSE", bucket: Bucket::Geometry, reason: "风玫瑰：按风频数据绘制极坐标风玫瑰（折线+文字，普通图元）" },
-    Triage { alias: "TLayoutLegend", bucket: Bucket::Geometry, reason: "总平图例：生成总平面图例表（内建基础图例，线+文字）" },
-    Triage { alias: "TBuildOutLine", bucket: Bucket::Geometry, reason: "建筑轮廓：从外墙/房间边界提取建筑外轮廓多段线（对话框 40209）" },
-    Triage { alias: "TRedLineBack", bucket: Bucket::Geometry, reason: "红线退让：对红线做等距偏移退让（偏移算法）" },
-    Triage { alias: "TParkingNumber", bucket: Bucket::Geometry, reason: "车位编号：给车位图元写编号文字" },
-    Triage { alias: "TTreeNameLable", bucket: Bucket::Geometry, reason: "树名标注：树木图元引线+名称文字" },
-    Triage { alias: "TTreeCount", bucket: Bucket::Geometry, reason: "树木统计：统计树木图块数量/规格出表" },
-    Triage { alias: "TCoordSheet", bucket: Bucket::Geometry, reason: "生坐标表：按点生成坐标表（线+文字表格）" },
-    Triage { alias: "THatchArea", bucket: Bucket::Geometry, reason: "填充面积：读取填充边界计算面积（HATCH 边界 shoelace，已有算法）" },
     // 三维建模
     Triage { alias: "TSlab", bucket: Bucket::ThreeD, reason: "平板：三维楼板实体（TCH_SLAB schema 虽闭合，但三维实体显示/布尔需内核）" },
     Triage { alias: "TVertSlab", bucket: Bucket::ThreeD, reason: "竖板：三维竖向板实体（对话框 249 线面加厚）" },
@@ -377,7 +305,6 @@ pub const ROWS: &[Triage] = &[
     Triage { alias: "TConvTch", bucket: Bucket::Library, reason: "旧图转换：旧版天正对象升级转换（依赖旧版对象格式，对话框 5023）" },
     Triage { alias: "TBatSave", bucket: Bucket::Library, reason: "批量转旧：批量图纸版本转换（遍历文件+外部批处理；对话框 305 文件批量转换）" },
     Triage { alias: "TMap2D", bucket: Bucket::Geometry, reason: "图形变线：把三维/曲面图元投影为二维线（几何投影+输出，工作量 M）" },
-    Triage { alias: "TMakeVPNew", bucket: Bucket::Forward, reason: "转发 MVIEW 创建视口（交互点角点的基础矩形视口；天正多视口对象 TDbMultiViewInsert 不等价）" },
     Triage { alias: "TTitleFrame", bucket: Bucket::Library, reason: "插入图框：图框模板库 TTitleFrame.xml（A0-A4 图框块/标题栏，外部模板库）" },
     Triage { alias: "TTitleList", bucket: Bucket::Geometry, reason: "图纸目录：由已插入图框/图纸块汇总生成目录表（线+文字，工作量 M）" },
     Triage { alias: "TProtect", bucket: Bucket::Library, reason: "图纸保护：TDbProtectEntity/DWG 加密保护（专有保护机制，对话框 208）" },
@@ -386,8 +313,6 @@ pub const ROWS: &[Triage] = &[
     Triage { alias: "TLayoutRot", bucket: Bucket::Geometry, reason: "布局旋转：布局/图纸空间旋转（二维变换+布局支持，工作量 M）" },
     Triage { alias: "TPartSaveAs", bucket: Bucket::Geometry, reason: "局部导出：筛选部分图元另存新文件（复用现有 DWG/DXF 写出，工作量 M）" },
     Triage { alias: "bdct", bucket: Bucket::Library, reason: "备档拆图：批量拆图/备档（对话框 9086 拆图，工程级批处理）" },
-    Triage { alias: "tzbd", bucket: Bucket::Forward, reason: "转发 COMPARE（交互输入另一打开图纸名或文件路径，做图元增/删/改差异比对；对话框 9089/9097 图纸比对）" },
-    Triage { alias: "TBindReference", bucket: Bucket::Forward, reason: "转发 -XREF 的 Bind 选项（把外部参照绑定为内部块）" },
     // 其它
     Triage { alias: "TGirDer", bucket: Bucket::NativeBlocked, reason: "绘制梁：结构梁为 TDbStruBeam 等结构专业对象（schema 未闭合）" },
     // 数据中心
@@ -434,8 +359,8 @@ mod tests {
                 remaining_aliases.insert(cmd.command.clone());
             }
         }
-        assert_eq!(remaining_entries, 321, "428 catalog entries - 39 native - 68 forwarded = 321");
-        assert_eq!(remaining_aliases.len(), 320, "Tclip appears twice");
+        assert_eq!(remaining_entries, 245, "428 catalog entries - wired - forwarded = remaining");
+        assert_eq!(remaining_aliases.len(), 244, "Tclip appears twice");
         let mut seen: HashMap<&str, usize> = HashMap::new();
         for r in ROWS {
             *seen.entry(r.alias).or_default() += 1;
@@ -447,7 +372,7 @@ mod tests {
         for (alias, n) in &seen {
             assert_eq!(*n, 1, "duplicate triage row for {alias}");
         }
-        assert_eq!(ROWS.len(), 320);
+        assert_eq!(ROWS.len(), 244);
         for alias in &remaining_aliases {
             assert!(seen.contains_key(alias.as_str()), "no triage row for {alias}");
         }
@@ -455,11 +380,11 @@ mod tests {
         for r in ROWS {
             *counts.entry(r.bucket.code()).or_default() += 1;
         }
-        let expected = [("F", 10), ("N1", 39), ("N2", 29), ("G", 135), ("K", 61), ("L", 40), ("U", 6)];
+        let expected = [("F", 0), ("N1", 32), ("N2", 29), ("G", 76), ("K", 61), ("L", 40), ("U", 6)];
         for (code, n) in expected {
             assert_eq!(counts.get(code).copied().unwrap_or(0), n, "bucket {code} count");
         }
-        assert_eq!(counts.values().sum::<usize>(), 320);
+        assert_eq!(counts.values().sum::<usize>(), 244);
         assert!(note("TBudElev").unwrap().contains("需三维"), "TBudElev reason should be a 3D bucket");
         assert!(triage("TkWall").is_none());
     }

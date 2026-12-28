@@ -1,10 +1,10 @@
 # Palpa 产品需求文档 · Antara 平面规划与分析基础设施
 
-**Parametric Agent for Layout Planning & Analysis · v1.2 评审稿**
+**Parametric Agent for Layout Planning & Analysis · v1.3 评审稿**
 
 [调研、样本复验与选型](PLANNING-RESEARCH.md) · [原 CAD 需求 v0.2](PRD-v0.2.md) · [逆向证据](ARX-REPORT.md) · [历史产品方向](PRODUCT-agent-cad.md)
 
-> **下一轮开发**　[规划可靠性与 Antara 接入交接单](PLANNING-HANDOFF.md) · [门与通行回归样例](fixtures/plan-v12/)。先修正门宽与临界净宽误判，再验收草案转换和 Antara 调用。
+> **当前批次**　[第五批](PLANNING-HANDOFF.md#第五批)：P0 已完成——门扇开启区必须完整落在房间内、门与走廊必须连续相接，两项都已进入 precheck 与独立复核，见[验收记录](PLANNING-HANDOFF.md#第五批验收记录2026-12-28) · [进深和走廊间隙样例](fixtures/plan-v13/)。P1 待做。
 
 ## 1. 产品决策
 
@@ -164,6 +164,19 @@ A–F 已全部实现为 `crates/palpa-plan` 的单元测试与 `palpa plan a|b|
 
 ## 7. 工程基线与发布顺序
 
+### v1.3 验收结论
+
+**G2 仍有两项阻断。** 上轮工作区 185 项测试通过，其中规划模块 92 项。原有 11 个 Site 样例和 A–F 均符合预期，但 500 mm 进深配 800 mm 内开门、走廊与门相隔 5000 mm 两种输入各返回 3 个可行案。以下要求仅适用于当前单带模板，尺寸为测试参数。
+
+| 范围 | 新增验收条件 |
+|---|---|
+| F3–F5 开启区 | 当前模板向内预留深度等于 door_mm。整个开启区须包含在净房间闭包中，允许边界接触。独立复核按实际候选重算，不能依赖预检结果。 |
+| F4–F5 可达性 | 南侧固定走廊的北边须与带南边相接。路径从入口连续到门槛，含内缩连接点至门的接近段。未建模的间隙不能视为可走区域。 |
+| F1–F3 来源 | 从图纸派生的 Site 必须区分已确认几何与待补参数。改变边界要派生新版本并重新确认。未知对象按完整几何影响范围处理，证据不足时保留待确认项。 |
+| F6 / G3 恢复 | 已完成作业恢复原结果。运行中断且没有终态记录时，明确报告中断和重跑方式，不能把缺失结果作为无解或允许正式交付。 |
+
+几何门槛对 CLI、GUI、MCP 和选案交付一致生效。草案覆盖与跨区对象为代码审阅发现，须先完成[第五批复现](PLANNING-HANDOFF.md#第五批)再判定。真实 Antara 宿主与人工标注盲测仍待验收。
+
 ### v1.2 验收结论
 
 **本地集成测试通过，暂不通过 G2 可行性验收。** 第三批（2026-12-27）修复门宽与临界走廊两类误判，补上草案完成步骤与 Agent 结构化交付；详见 [第三批验收记录](PLANNING-HANDOFF.md#第三批验收记录)。MCP 跨会话恢复改为读取持久化终态结果，不再重算；旧存档缺结果时明确提示 `needs_rerun` 并由 `rerun:true` 生成独立运行记录。合成图 DXF 读回、真实 DWG 生成草案已验收；Antara 宿主仍不可用，联调为唯一未验收项。
@@ -214,6 +227,16 @@ G2 的“首个模板在真实底图上复现”已打通：新增 `palpa plan -
 
 **2026-12-27 第三批进度**：T1 门与复核——`door_mm` 明确为有效净开口，新增 `program.door_margin_mm`（旧输入缺省 0 并回报）；每间下界 `max(最小净宽, 门宽+2×边距)`，`precheck` 对门净宽不足（`DOOR_TOO_NARROW`）、走廊净宽不足（`CORRIDOR_TOO_NARROW`，含 1 mm 缺口）、带长不足（`BAND_TOO_SHORT`，4100 vs 3100 / 1000 mm 缺口）给出规则、ID、阈值、实测与差额；独立复核重算门段、开启区障碍、路径与面积，失败返回 `validation_failed`，MCP 导出前再次复核。T2 通行证明——`CorridorField` 改为轴对齐板分解，净宽下界含等号，800 mm 等宽走廊走零余量中心线，路径折线由 `verify_path` 独立核验端点与净空；证据不足返回 `unknown (corridor_unproven)` 并保留精度与障碍 ID；6 例与 9 份样本在多组非整格/远坐标偏移下状态、净宽与锁几何不变。T3 草案——band 标准字段统一为 `corridor`（旧草案由 `draft convert`/完成步骤转换，双字段冲突拒绝）；北窗按分段并集计数（[0,600]+[1000,1600]=1200 mm，重叠只计一次），不连续多段保留证据并要求确认；选区内或无法定位的 skipped 对象关联 `missing` 并阻断正式求解；`draft complete` 只补缺项即可产出 Site，与 CLI `plan --site`、MCP `plan_import` 读取同一任务。T4 Agent 交付——9 个 `plan_*` 工具声明 `outputSchema` 并在 stdio 同时返回 `structuredContent`；作业终态结果、几何摘要、原排名、规则与复核记录落盘，跨进程只恢复不重算，旧存档 `needs_rerun` 且 `rerun:true` 产生独立运行记录；单案导出包仍携带原排名与候选身份。工作区 149 项测试通过（规划 87），六例前后证据在 `out/batch3/fixtures/`。Antara 回复的 4 项（启动参数并存、过时 base 返回 `REVISION_CONFLICT`、`files` 元素 schema、交付包相对路径脱敏）已处理。遗留：真实 Antara 宿主联调未验收；开启方向、房内柱洞、多层/异形排布、`--store` 跨进程写锁不在本批。
 
+**2026-12-28 第四批进度**：[bench](../crates/palpa-plan/src/bench.rs) 建立盲测评分链路：按轮廓 IoU 一对一匹配（栅格求交 `--cell`，面积用鞋带公式），输出房间查准/查全/F1、平均与最小 IoU、IoU ≥0.95 的配对占比、净面积相对误差 P95、门连接 F1（门心落在 `--door-tol` 内再比对两侧房间集合；检测房间经配对映射为标注 id，未匹配侧记 `unmatched:`，不会被静默算对），并用 `gates` 携带五项发布阈值。`t1-src.dwg` 用自身重建结果标注（33 间 / 35 樘门）实测查准/查全/F1 均 1.000、平均 IoU 1.0000、门 F1 1.000、面积 P95 0.48 %（偏差来自标注坐标取整），这是链路自检，不是盲测结论；正式盲测仍需两名标注者与 ≥12 层授权数据。
+
+F6 收尾：`plan --svg` 现在默认是草案——页眉徽标「草案 · DRAFT」、原因行与跨面板对角水印（不透明度 0.10，不遮挡房间标注）；只有 `--select N --selection record.json`（`candidate` 与请求一致、`reviewed: true`、`verification: "passed"`，且该候选确实可行）才改印「已复核 · 选案 {id}」并去掉水印，三种拒绝为 `SELECTION_NOT_REVIEWED` / `SELECTION_MISMATCH` / `SELECTION_AMBIGUOUS`。MCP `plan_export` 只在指定候选时给已复核徽标，整包导出仍是草案。
+
+GUI 回溯：规划页签可用选中 `TCH_SPACE` 的包围盒作为排布带，并记住 handle 与面积；「回到源房间」切回原图页签、选中该对象并把视图取景到它。单元测试覆盖 seed 的包围盒、面积与「只接受原生房间对象」。
+
+窗段核对：`space --draft-site` 的北窗推导（分段并集、`window_evidence`、超出带记入 `missing`）在上一批已实现并有单测；在 `t1-src.dwg` 上没有触发用例——能进入带的轴对齐矩形房间都不临北窗，临北窗的 room#2/#3/#4 均为非矩形，属原始几何限制而非缺陷。Antara 宿主联调仍是唯一无法在本机验收的项。
+
+**2026-12-28 第五批 P0 进度**（详见[第五批验收记录](PLANNING-HANDOFF.md#第五批验收记录2026-12-28)）：单带模板的两类错误可行结论已消除。**开启区包含**——`precheck` 按必要条件判定门扇开启区进深（`door_mm`）不得超过房间进深（含等号），新码 `DOOR_OPENING_OUT_OF_ROOM` 带房间 ID、门段、required/available/deficit；`verify_candidate` 按候选几何逐门复核实际包含，因此绕过预检的改动候选仍被 `verify_for_delivery` 拒绝（测试用 800 深可行候选 + 500 深带构造）。五例实测：depth-500 缺口 300 mm、depth-799 缺口 1 mm 均为 infeasible，depth-800 仍 3 案可行。**走廊连接**——`corridor[1]` 与 `south_y` 不相接时报 `CORRIDOR_NOT_CONNECTED`（unsupported，附两条边与间隙），间隙 1 mm 与 5000 mm 均按实报，只有 1e-6 的浮点噪声被吸收；走廊越过 `south_y` 时解析器先拒、直构 `Band` 由 `CORRIDOR_OVERLAPS_BAND` 兜底。**来源几何**——`complete_draft` 不再允许 `fill` 改写草案已有的 `x0/x1/south_y/depth_mm/window`（`DRAFT_BOUNDARY_CHANGED`），同值重试幂等；GUI 只允许轴对齐矩形房间生成带，L 形房间给出提示并拒绝。工作区 190 项测试通过（规划 96），16 个 fixture 矩阵与 A–F 复跑一致。P1（跨区长墙判定、MCP 中断恢复语义）、真实 Antara 宿主与盲测标注仍未做。
+
 | 阶段 | 可单独交付的能力 | 出口条件 |
 |---|---|---|
 | G0 证据 | 格式支持矩阵和标注集 | 分开记录 body、原图、MCP、空间几何四列。按版本复跑，关键字段有独立参照，缺项明确阻断。完成试点任务访谈。 |
@@ -241,4 +264,4 @@ G2 的“首个模板在真实底图上复现”已打通：新增 `palpa plan -
 | 搜索规模膨胀 | 工程团队先做小样穷举和性能基线。超过预算显式返回状态，分区搜索需标明局部范围。 |
 | Antara 对接 | 平台团队在 G1 前确认项目资源 ID、权限、审批、作业取消及产物留存。此前使用本地不可变目录和清单做契约测试。 |
 
-**下一步**　第三批已实现（见[第三批验收记录](PLANNING-HANDOFF.md#第三批验收记录)）；待办为 Antara 宿主联调（第三批唯一未验收项），以及真实底图标注统计、房内柱洞、多带与 `--store` 跨进程锁。
+**下一步**　第五批 P0 已完成；剩余为 P1 两项——`space.rs` 跨区长墙（中点在外但穿过选区，需给 `RefusedObject` 补几何范围并按相交判定）、`mcp.rs` 中断恢复语义（提交后退出 → `JOB_RESULT_MISSING` → 显式重跑关联原 job，不得静默替换）。并行准备盲测标注数据（两名标注者、≥12 层授权图纸、按楼层留 4 层盲测）。Antara 宿主联调与人工盲测仍各自待验收，不能由本地结果推断通过。

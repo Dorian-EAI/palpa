@@ -16,6 +16,7 @@
 use corridor::{CorridorField, DoorAccess};
 use serde_json::{json, Value};
 
+pub mod bench;
 pub mod corridor;
 pub mod diff;
 pub mod sheet;
@@ -757,6 +758,56 @@ pub fn precheck(demand: &Demand, band: &Band, locks: &[Lock]) -> Option<Outcome>
         }]));
     }
 
+    // PRD v1.3 / 第五批 P0: the corridor must touch the band's south edge. A
+    // positive gap means this template has no connecting geometry, so the honest
+    // answer is `unsupported` (with both edges and the gap) rather than a claim
+    // that no layout fits; a corridor that cuts into the band is a submission
+    // error. Only floating-point noise is tolerated — 1 mm is a real gap.
+    let connect_gap = band.south_y - band.corridor_y.1;
+    const CONNECT_EPS: f64 = 1e-6;
+    if connect_gap > CONNECT_EPS {
+        return Some(Outcome::Unsupported(vec![Issue {
+            code: "CORRIDOR_NOT_CONNECTED",
+            refs: vec!["corridor".to_string(), "band".to_string()],
+            required_mm: Some(band.south_y),
+            available_mm: Some(band.corridor_y.1),
+            deficit_mm: Some(connect_gap),
+            formula: format!(
+                "走廊北边 y {:.0} 与房间南边 y {:.0} 之间有 {:.0} mm 间隙，单带模板没有连接几何",
+                band.corridor_y.1, band.south_y, connect_gap
+            ),
+            suggestion:
+                "把走廊移到与房间南边相接（corridor[1] = south_y），或提供连接段后再求解；间隙下无法判定门的可达性"
+                    .to_string(),
+            evidence: json!({
+                "rule": "CORRIDOR_NOT_CONNECTED",
+                "corridor_edge_y": band.corridor_y.1,
+                "band_edge_y": band.south_y,
+                "gap_mm": connect_gap,
+            }),
+        }]));
+    }
+    if connect_gap < -CONNECT_EPS {
+        return Some(Outcome::Infeasible(vec![Issue {
+            code: "CORRIDOR_OVERLAPS_BAND",
+            refs: vec!["corridor".to_string(), "band".to_string()],
+            required_mm: Some(band.south_y),
+            available_mm: Some(band.corridor_y.1),
+            deficit_mm: Some(-connect_gap),
+            formula: format!(
+                "走廊北边 y {:.0} 已越过房间南边 y {:.0} 达 {:.0} mm：走廊侵入房间",
+                band.corridor_y.1, band.south_y, -connect_gap
+            ),
+            suggestion: "走廊不得侵入排布带：把 corridor[1] 降到 south_y 或更低后重试".to_string(),
+            evidence: json!({
+                "rule": "CORRIDOR_OVERLAPS_BAND",
+                "corridor_edge_y": band.corridor_y.1,
+                "band_edge_y": band.south_y,
+                "overlap_mm": -connect_gap,
+            }),
+        }]));
+    }
+
     // A fixed element inside the band is real occupancy. This template has no
     // room holes, so it refuses rather than passing the column through.
     let band_obstacles: Vec<&Obstacle> = band
@@ -861,6 +912,45 @@ pub fn precheck(demand: &Demand, band: &Band, locks: &[Lock]) -> Option<Outcome>
                     "locked": locks.iter().any(|l| l.room_id == r.id),
                 })).collect::<Vec<_>>(),
                 "locked_rooms": locks.iter().map(|l| l.room_id.clone()).collect::<Vec<_>>(),
+            }),
+        }]));
+    }
+
+    // PRD v1.3 / 第五批 P0: the template door leaf zone is `door_mm` deep from
+    // the south wall, so the room depth must be able to contain it. Inclusive at
+    // the boundary: depth == door_mm leaves the leaf touching the far wall.
+    // Placed after the width checks so the older codes keep their precedence.
+    if band.depth_mm + 1e-6 < demand.door_mm {
+        let deficit = demand.door_mm - band.depth_mm;
+        let ids: Vec<String> = demand.rooms.iter().map(|r| r.id.clone()).collect();
+        let refs: Vec<String> = ids
+            .iter()
+            .cloned()
+            .chain(std::iter::once("door".to_string()))
+            .collect();
+        return Some(Outcome::Infeasible(vec![Issue {
+            code: "DOOR_OPENING_OUT_OF_ROOM",
+            refs,
+            required_mm: Some(demand.door_mm),
+            available_mm: Some(band.depth_mm),
+            deficit_mm: Some(deficit),
+            formula: format!(
+                "门扇开启区进深 {:.0} mm（门净宽）> 房间进深 {:.0} mm，越界 {:.0} mm（房间 {}）",
+                demand.door_mm,
+                band.depth_mm,
+                deficit,
+                ids.join(", ")
+            ),
+            suggestion:
+                "开启区不得越出房间：加深 band.depth_mm、减小 program.door_mm，或改用非满深房间模板后重试"
+                    .to_string(),
+            evidence: json!({
+                "rule": "DOOR_OPENING_OUT_OF_ROOM",
+                "side": "north",
+                "leaf_depth_mm": demand.door_mm,
+                "room_depth_mm": band.depth_mm,
+                "deficit_mm": deficit,
+                "rooms": ids,
             }),
         }]));
     }
@@ -1320,6 +1410,34 @@ fn verify_candidate(
                     "rule": "DOOR_TOO_NARROW",
                     "threshold_mm": band.clearance_mm,
                     "actual_mm": door_mm,
+                }),
+            });
+        }
+        // Actual containment (PRD v1.3 / 第五批 P0): the leaf zone is `door_mm`
+        // deep from the south wall, so it must stay inside the room. This runs on
+        // the candidate geometry itself, so a tampered candidate that skipped
+        // `precheck` is still refused here.
+        let leaf_top = band.south_y + door_mm;
+        let room_top = band.south_y + depth;
+        if leaf_top > room_top + 0.5 {
+            let overrun = leaf_top - room_top;
+            issues.push(Issue {
+                code: "DOOR_OPENING_OUT_OF_ROOM",
+                refs: vec![room.id.clone(), "door".to_string()],
+                required_mm: Some(door_mm),
+                available_mm: Some(depth),
+                deficit_mm: Some(overrun),
+                formula: format!(
+                    "门扇开启区 y {:.0}..{:.0} 超出房间 y {:.0}..{:.0}，越界 {:.0} mm",
+                    band.south_y, leaf_top, band.south_y, room_top, overrun
+                ),
+                suggestion: "保留诊断并按几何重新求解；不得作为可行案交付".to_string(),
+                evidence: json!({
+                    "room": room.id,
+                    "side": "north",
+                    "leaf_zone": [seg0, band.south_y, seg1, leaf_top],
+                    "room_rect": [room.x0, band.south_y, room.x1, room_top],
+                    "deficit_mm": overrun,
                 }),
             });
         }

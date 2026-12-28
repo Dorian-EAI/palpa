@@ -95,6 +95,18 @@ const TABLE: &[(&str, &str, &str, Option<&str>)] = &[
     ("TExtractEntFromBlock", "ncopy", "块内提取：转交嵌套复制 NCOPY", None),
     // 单位
     ("TUnitSet", "units", "单位设置：转交图形单位 UNITS", None),
+    // 显隐 / 对齐 / 统一标高 / 命名视图（基础 CAD 等价）
+    ("TMkHide", "hideobjects", "局部隐藏：转交隐藏对象 HIDEOBJECTS（仅本次会话隐藏，不写入 DWG）", None),
+    ("TLocVis", "isolateobjects", "局部可见：转交隔离对象 ISOLATEOBJECTS（仅显示所选对象，本次会话生效）", None),
+    ("TUnHide", "unisolateobjects", "恢复可见：转交结束隔离 UNISOLATEOBJECTS（恢复被隐藏/隔离的对象）", None),
+    ("ParallelEnt", "offset", "平行：转交偏移 OFFSET（选直线→输入 T/Through→指定通过点，画平行线）", None),
+    ("TModElev", "flatten", "统一标高：转交展平 FLATTEN（Z 归零，三维多段线转二维多段线）", None),
+    ("TSaveView", "view", "视图存盘：转交命名视图 VIEW（按提示选保存/恢复命名视图）", None),
+    // 表格 / 文件布图
+    ("TSplitSheet", "table.break", "拆分表格：转交 TABLE 分段（交互选表格后按最大段高拆分；仅对 CADCraft 原生 TABLE 生效，天正原生表格对象不适用）", None),
+    ("TMakeVPNew", "mview", "定义视口：转交 MVIEW（在布局中点取角点创建矩形视口；天正多视口对象 TDbMultiViewInsert 不等价）", None),
+    ("tzbd", "compare", "整图比对：转交 COMPARE（按提示输入另一打开图纸名或文件路径，做图元增/删/改差异比对）", None),
+    ("TBindReference", "-xref", "批量绑定：转交 -XREF 的 Bind 选项（输入 B 绑定，名称 * 绑定全部外部参照）", None),
 ];
 
 pub fn forward_for(alias: &str) -> Option<ForwardSpec> {

@@ -520,6 +520,31 @@ fn blocking_missing(root: &Map<String, Value>) -> Vec<String> {
     out
 }
 
+/// Band fields that the draft derived from the source room. A completion step
+/// may not rewrite them (PRD v1.3 第五批 P0).
+const BOUNDARY_FIELDS: [&str; 5] = ["x0", "x1", "south_y", "depth_mm", "window"];
+
+/// Structural equality that treats `1900` and `1900.0` as the same value, so a
+/// fill that only re-sends the draft's own numbers stays idempotent.
+fn same_json(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => match (x.as_f64(), y.as_f64()) {
+            (Some(p), Some(q)) => (p - q).abs() <= 1e-9,
+            _ => false,
+        },
+        (Value::Array(xs), Value::Array(ys)) => {
+            xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| same_json(x, y))
+        }
+        (Value::Object(xs), Value::Object(ys)) => {
+            xs.len() == ys.len()
+                && xs
+                    .iter()
+                    .all(|(k, x)| ys.get(k).is_some_and(|y| same_json(x, y)))
+        }
+        _ => a == b,
+    }
+}
+
 /// Explicit completion step: take a generated draft, merge only the filled
 /// fields (`band`, `program`, `locks`, `search`, `title`, plus `confirm` for
 /// pending confirmations), validate revision / exclusion / confirmations /
@@ -611,6 +636,21 @@ pub fn complete_draft(
         match (mroot.get_mut(key), value) {
             (Some(Value::Object(dst)), Value::Object(src)) => {
                 for (k, v) in src {
+                    // PRD v1.3 / 第五批 P0: the band's boundary comes from the
+                    // source room. A completion step may fill what the draft
+                    // lacks, not move a wall: a different value is refused, and
+                    // the same value keeps the completion idempotent. Anything
+                    // else needs a fresh draft from the current revision, which
+                    // invalidates the old confirmation.
+                    if key == "band" && BOUNDARY_FIELDS.contains(&k.as_str()) {
+                        if let Some(known) = dst.get(k) {
+                            if !known.is_null() && !same_json(known, v) {
+                                return Err(format!(
+                                    "DRAFT_BOUNDARY_CHANGED: 补齐不能改 band.{k}（草案 {known}，补齐 {v}）；该边界来自原图房间，改动请从当前重建重新生成草案，旧确认随之失效"
+                                ));
+                            }
+                        }
+                    }
                     dst.insert(k.clone(), v.clone());
                 }
             }
@@ -873,6 +913,171 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn a_completion_cannot_move_the_band_it_was_derived_from() {
+        let draft = r#"{
+            "kind": "palpa-site-draft",
+            "status": "incomplete",
+            "title": "t",
+            "source": {"space": "x.dwg", "revision": "rev-1", "room": "room#1"},
+            "band": {"x0": 0, "x1": 3100, "south_y": 0, "depth_mm": 1900,
+                     "window": null, "corridor": null, "entry_x": null, "obstacles": []},
+            "program": null,
+            "locks": [],
+            "search": {"max_layouts": 10000},
+            "missing": [
+                {"field": "band.corridor", "required": true, "reason": "missing"},
+                {"field": "band.entry_x", "required": true, "reason": "missing"},
+                {"field": "program.rooms", "required": true, "reason": "missing"},
+                {"field": "program.partition_mm", "required": true, "reason": "missing"},
+                {"field": "program.door_mm", "required": true, "reason": "missing"},
+                {"field": "program.step_mm", "required": true, "reason": "missing"}
+            ]
+        }"#;
+        let program = serde_json::json!({
+            "rooms": [
+                {"id": "A", "kind": "D", "min_width_mm": 1200},
+                {"id": "B", "kind": "D", "min_width_mm": 1200}
+            ],
+            "partition_mm": 100, "door_mm": 800, "step_mm": 50
+        });
+        let fill = |band: serde_json::Value| {
+            serde_json::json!({
+                "band": band,
+                "program": program.clone(),
+            })
+        };
+
+        // The boundary comes from the room: x1 and depth_mm cannot be rewritten.
+        for (field, value) in [("x1", 4000.0), ("depth_mm", 2400.0)] {
+            let mut band = serde_json::json!({"corridor": [-1200, 0], "entry_x": 0});
+            band[field] = serde_json::json!(value);
+            let error = complete_draft(draft, &fill(band), None)
+                .expect_err("a moved boundary must be refused");
+            assert!(error.starts_with("DRAFT_BOUNDARY_CHANGED"), "{error}");
+            assert!(error.contains(&format!("band.{field}")), "{error}");
+        }
+
+        // Re-sending the draft's own numbers is idempotent (int vs float too).
+        let band = serde_json::json!({
+            "x0": 0, "x1": 3100.0, "south_y": 0.0, "depth_mm": 1900,
+            "corridor": [-1200, 0], "entry_x": 0
+        });
+        let text = complete_draft(draft, &fill(band), None).expect("same values complete");
+        let site = Site::from_json(&text).unwrap();
+        assert_eq!(site.band.x1, 3100.0);
+        assert_eq!(site.band.depth_mm, 1900.0);
+
+        // Filling only what the draft lacks still works.
+        let text = complete_draft(
+            draft,
+            &fill(serde_json::json!({"corridor": [-1200, 0], "entry_x": 0})),
+            None,
+        )
+        .expect("missing-only fill completes");
+        assert!(Site::from_json(&text).is_ok());
+    }
+
+    // ── 第五批 P0：开启区包含关系与走廊连接 ───────────────────────────────
+
+    const V13: [(&str, &str); 5] = [
+        ("depth-500", include_str!("../../../docs/fixtures/plan-v13/depth-500.json")),
+        ("depth-799", include_str!("../../../docs/fixtures/plan-v13/depth-799.json")),
+        ("depth-800", include_str!("../../../docs/fixtures/plan-v13/depth-800.json")),
+        ("gap-1", include_str!("../../../docs/fixtures/plan-v13/gap-1.json")),
+        ("gap-5000", include_str!("../../../docs/fixtures/plan-v13/gap-5000.json")),
+    ];
+
+    fn v13(name: &str) -> String {
+        V13.iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, t)| t.to_string())
+            .unwrap_or_else(|| panic!("unknown v13 fixture {name}"))
+    }
+
+    #[test]
+    fn v13_leaf_zone_and_corridor_gap_matrix() {
+        // The leaf zone is door_mm (800) deep from the south wall.
+        for (name, depth, deficit) in [("depth-500", 500.0, 300.0), ("depth-799", 799.0, 1.0)] {
+            let site = Site::from_json(&v13(name)).unwrap();
+            let Outcome::Infeasible(issues) = solve(&site) else {
+                panic!("{name} must be infeasible, not feasible");
+            };
+            assert_eq!(issues[0].code, "DOOR_OPENING_OUT_OF_ROOM", "{name}");
+            assert_eq!(issues[0].required_mm, Some(800.0), "{name}");
+            assert_eq!(issues[0].available_mm, Some(depth), "{name}");
+            assert_eq!(issues[0].deficit_mm, Some(deficit), "{name}");
+            assert!(issues[0].refs.iter().any(|r| r == "door"), "{name} names the door");
+            assert_eq!(issues[0].evidence["leaf_depth_mm"], 800.0);
+            assert_eq!(issues[0].evidence["room_depth_mm"], depth);
+        }
+
+        // Exactly door_mm deep is allowed (leaf touches the far wall).
+        let site = Site::from_json(&v13("depth-800")).unwrap();
+        let Outcome::Feasible(candidates) = solve(&site) else {
+            panic!("depth-800 must stay feasible");
+        };
+        assert_eq!(candidates.len(), 3, "three layouts survive");
+
+        // A gap between the corridor and the band is `unsupported`, with both
+        // edges and the gap; 1 mm is a real gap, not float noise.
+        for (name, gap) in [("gap-1", 1.0), ("gap-5000", 5000.0)] {
+            let site = Site::from_json(&v13(name)).unwrap();
+            let outcome = solve(&site);
+            let Outcome::Unsupported(issues) = outcome else {
+                panic!("{name} must be unsupported, got {outcome:?}");
+            };
+            assert_eq!(issues[0].code, "CORRIDOR_NOT_CONNECTED", "{name}");
+            assert_eq!(issues[0].deficit_mm, Some(gap), "{name}");
+            assert_eq!(issues[0].available_mm, Some(-gap), "{name} corridor edge");
+            assert_eq!(issues[0].required_mm, Some(0.0), "{name} band edge");
+            assert_eq!(issues[0].evidence["gap_mm"], gap);
+        }
+    }
+
+    #[test]
+    fn a_corridor_cutting_into_the_band_is_refused() {
+        // The parser refuses it first ("earliest stage"): corridor y1 200 > south_y 0.
+        let text = v13("depth-800")
+            .replace("\"corridor\": [\n      -1200,\n      0\n    ]", "\"corridor\": [-1200, 200]");
+        let error = Site::from_json(&text).expect_err("the parser must refuse an intruding corridor");
+        assert!(error.contains("corridor must lie south"), "{error}");
+
+        // A Band built directly (no parser) is still refused by precheck.
+        let site = Site::from_json(&v13("depth-800")).unwrap();
+        let mut band = site.band.clone();
+        band.corridor_y = (-1200.0, 200.0);
+        let outcome =
+            crate::solve_locked(&site.demand, &band, &site.locks, &crate::Search::default());
+        let Outcome::Infeasible(issues) = outcome else {
+            panic!("an intruding corridor must be infeasible, got {outcome:?}");
+        };
+        assert_eq!(issues[0].code, "CORRIDOR_OVERLAPS_BAND");
+        assert_eq!(issues[0].deficit_mm, Some(200.0));
+    }
+
+    #[test]
+    fn a_tampered_candidate_is_refused_by_the_delivery_check() {
+        // Solve at 800 mm, then hand the same candidate to the delivery verifier
+        // with a 500 mm band: `precheck` never runs, so containment itself must
+        // catch the 300 mm overrun.
+        let ok = Site::from_json(&v13("depth-800")).unwrap();
+        let Outcome::Feasible(candidates) = solve(&ok) else {
+            panic!("depth-800 solves");
+        };
+        let mut tampered = ok.band.clone();
+        tampered.depth_mm = 500.0;
+        let result = crate::verify_for_delivery(&ok.demand, &tampered, &ok.locks, &candidates);
+        let Err(issues) = result else {
+            panic!("a tampered candidate must not pass the delivery check");
+        };
+        let issue = issues
+            .iter()
+            .find(|i| i.code == "DOOR_OPENING_OUT_OF_ROOM")
+            .expect("containment issue");
+        assert_eq!(issue.deficit_mm, Some(300.0));
+    }
 
     // ── 第三批 T1/T2/T3 回归 ─────────────────────────────────────────────
 

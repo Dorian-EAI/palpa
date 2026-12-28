@@ -115,6 +115,8 @@ pub enum Prim {
     Circle(f64, f64, f64),
     Text { x: f64, y: f64, h: f64, value: String },
     CenterText { cx: f64, cy: f64, h: f64, value: String },
+    /// Left/baseline text rotated by `rot` radians around its insertion point.
+    RotText { x: f64, y: f64, h: f64, rot: f64, value: String },
 }
 
 #[derive(Clone, Debug)]
@@ -479,6 +481,7 @@ pub fn emit(
     let mut circles_by_layer: BTreeMap<String, Vec<(f64, f64, f64)>> = BTreeMap::new();
     let mut texts_by_layer: BTreeMap<String, Vec<(f64, f64, f64, String)>> = BTreeMap::new();
     let mut center_texts_by_layer: BTreeMap<String, Vec<(f64, f64, f64, String)>> = BTreeMap::new();
+    let mut rot_texts_by_layer: BTreeMap<String, Vec<(f64, f64, f64, f64, String)>> = BTreeMap::new();
 
     for (layer, p) in prims {
         drawing.ensure_layer(layer);
@@ -553,6 +556,24 @@ pub fn emit(
                 }
                 texts_by_layer.entry(layer.clone()).or_default().push((*x, *y, *h, value.clone()));
             }
+            Prim::RotText { x, y, h, rot, value } => {
+                let kind = EntityKind::Text(DocText {
+                    insert: Vec3::new(*x, *y, 0.0),
+                    align_pt: None,
+                    height: *h,
+                    value: value.clone(),
+                    rotation: *rot,
+                    width_factor: 1.0,
+                    oblique: 0.0,
+                    style: "Standard".to_string(),
+                    halign: Default::default(),
+                    valign: Default::default(),
+                });
+                if let Ok(hd) = palpa_cad::add_model_entity(drawing, layer, kind) {
+                    canvas_handles.push(hd.0);
+                }
+                rot_texts_by_layer.entry(layer.clone()).or_default().push((*x, *y, *h, *rot, value.clone()));
+            }
         }
     }
 
@@ -572,6 +593,10 @@ pub fn emit(
         }
         for (layer, circs) in &circles_by_layer {
             native_handles.extend(writeback::add_circles(doc, layer, circs));
+        }
+        for (layer, tlist) in &rot_texts_by_layer {
+            let refs: Vec<(f64, f64, f64, f64, &str)> = tlist.iter().map(|(x, y, h, r, s)| (*x, *y, *h, *r, s.as_str())).collect();
+            native_handles.extend(writeback::add_rotated_texts(doc, layer, &refs));
         }
         for (layer, tlist) in &texts_by_layer {
             let refs: Vec<(f64, f64, f64, &str)> = tlist.iter().map(|(x, y, h, s)| (*x, *y, *h, s.as_str())).collect();

@@ -2211,12 +2211,21 @@ fn plan_export(args: &Value, store: &PlanStore) -> Result<Value> {
         write("plan.json", "json", text.as_bytes())?;
     }
     if formats.iter().any(|f| f == "svg") {
+        // F6: only a named candidate is a selection; a whole-set export is a
+        // draft and stays watermarked.
+        let stamp = match &selected_candidate {
+            Some((index, _)) => {
+                palpa_plan::sheet::SheetStamp::confirmed(format!("{}#{index}", job.id))
+            }
+            None => palpa_plan::sheet::SheetStamp::draft("导出未指定候选"),
+        };
         let svg = palpa_plan::sheet::sheet_svg(
             &export_outcome,
             &site.demand,
             &site.band,
             &site.locks,
             "方案导出",
+            &stamp,
         );
         write("plan.svg", "svg", svg.as_bytes())?;
     }

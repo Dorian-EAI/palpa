@@ -10,7 +10,9 @@
 //! - inside: full CADCraft chrome (`self.editor.ui`) with its native theme.
 
 mod forward;
+mod ops2d;
 mod symbols;
+mod tools2d;
 mod triage;
 mod live;
 mod tianz;
@@ -25,6 +27,60 @@ use tianz_ui::{ACCENT, DIALOG_BG, INK, PANEL_BG, TEXT, TEXT_WEAK};
 
 fn tianz_ui_room_area(o: &tianz::TchObject) -> Option<f64> {
     tianz::space_area_m2(o)
+}
+
+/// Band + evidence link for the planning tab: a native `TCH_SPACE` room becomes
+/// the band's bounding box, and its handle/name are kept so the solved plan can
+/// point back at the source object (PRD F6).
+fn plan_seed(o: &tianz::TchObject, index: usize) -> Option<PlanSource> {
+    plan_seed_from(&o.class, &o.handle, &o.fields, index)
+}
+
+fn plan_seed_from(
+    class: &str,
+    handle: &str,
+    fields: &std::collections::BTreeMap<String, serde_json::Value>,
+    index: usize,
+) -> Option<PlanSource> {
+    if class != "TCH_SPACE" {
+        return None;
+    }
+    let pts = tianz::space_polygon_of(fields);
+    if pts.len() < 3 {
+        return None;
+    }
+    let (mut x0, mut x1) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut y0, mut y1) = (f64::INFINITY, f64::NEG_INFINITY);
+    for (x, y) in &pts {
+        x0 = x0.min(*x);
+        x1 = x1.max(*x);
+        y0 = y0.min(*y);
+        y1 = y1.max(*y);
+    }
+    if !(x1 > x0 && y1 > y0) {
+        return None;
+    }
+    // PRD v1.3 第五批 P0: only an axis-aligned rectangle may become a band. An
+    // L-shaped room's bounding box is not its boundary, so it must not be
+    // delivered as a confirmed rectangle.
+    let area_m2 = tianz::polygon_area_mm2(&pts) / 1e6;
+    let bbox_m2 = (x1 - x0) * (y1 - y0) / 1e6;
+    if bbox_m2 > 0.0 && (bbox_m2 - area_m2).abs() > bbox_m2 * 1e-3 {
+        return None;
+    }
+    let label = tianz_ui::json_text_of(fields.get("s158"))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "TCH_SPACE".to_string());
+    Some(PlanSource {
+        object: index,
+        handle: handle.to_string(),
+        label,
+        area_m2,
+        x0,
+        y0,
+        x1,
+        y1,
+    })
 }
 
 fn nqe_draw(
@@ -128,6 +184,11 @@ struct PalpaWindow {
     plan_drawing: Option<palpa_cad::doc::Drawing>,
     plan_summary: String,
     plan_run_count: usize,
+    /// PRD F6 evidence link: which source room the solving band came from, so
+    /// the plan can be traced back to the drawing object.
+    plan_source: Option<PlanSource>,
+    /// Session index of the opened DWG; plan previews open their own tabs.
+    source_doc: usize,
     demo_done: bool,
     pending_view: Option<(f64, f64, f64, f64, u8)>,
     // Round 7 additions: rooms, symbols, native quick edit
@@ -137,6 +198,43 @@ struct PalpaWindow {
     room_accum: Option<Vec<(usize, f64, String)>>,
     mono_backup: Option<Vec<(String, palpa_cad::doc::color::Color)>>,
     native_qe: NativeQeState,
+    /// Small numeric prompt used by selection-based 2D tools (e.g. 统一字高).
+    ask: Option<AskState>,
+    /// Parameter window for click-placed 2D generators (`tools2d`).
+    tool_dlg: Option<(&'static crate::tools2d::ToolSpec, crate::tools2d::ToolParams)>,
+}
+
+#[derive(Clone, Debug)]
+enum AskAction {
+    TextHeight,
+    RedLineBack,
+    FilletRoad,
+}
+
+#[derive(Clone, Debug)]
+struct AskState {
+    title: String,
+    label: String,
+    unit: String,
+    value: f64,
+    min: f64,
+    max: f64,
+    step: f64,
+    action: AskAction,
+}
+
+/// Evidence link from a solved plan back to the source room (PRD F6): which
+/// `TCH_SPACE` object the band was taken from, and where it sits.
+#[derive(Clone)]
+struct PlanSource {
+    object: usize,
+    handle: String,
+    label: String,
+    area_m2: f64,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
 }
 
 #[derive(Default)]
@@ -243,6 +341,8 @@ impl eframe::App for PalpaWindow {
         self.history_window(&ctx);
         self.sym_dialog_window(&ctx);
         self.room_window(&ctx);
+        self.ask_window(&ctx);
+        self.tool_dialog_window(&ctx);
     }
 }
 
@@ -1415,6 +1515,27 @@ impl PalpaWindow {
             Some(tianz_ui::WiredCommand::ExportDxfNow) => {
                 self.export_canvas_dxf();
             }
+            Some(tianz_ui::WiredCommand::Align(mode)) => {
+                self.run_align(mode, label, command);
+            }
+            Some(tianz_ui::WiredCommand::Text(op)) => {
+                self.run_text_op(op, label, command);
+            }
+            Some(tianz_ui::WiredCommand::Line(op)) => {
+                self.run_line_op(op, label, command);
+            }
+            Some(tianz_ui::WiredCommand::Tool2d(alias)) => {
+                self.handle_tool2d(alias, label, command);
+            }
+            Some(tianz_ui::WiredCommand::Site(op)) => {
+                self.run_site_op(op, label, command);
+            }
+            Some(tianz_ui::WiredCommand::RoomRenumber) => {
+                self.sort_room_numbers(label, command);
+            }
+            Some(tianz_ui::WiredCommand::FilletRoad) => {
+                self.start_fillet_road(label, command);
+            }
             None => {
                 if let Some(spec) = forward::forward_for(command) {
                     self.place_job = None;
@@ -1452,6 +1573,777 @@ impl PalpaWindow {
                 self.push_history(self.status.clone());
             }
         }
+    }
+
+    /// Entities currently selected in CADCraft's canvas (box / shift-click selection).
+    fn selected_handles(&self) -> Vec<u64> {
+        self.editor.session.selection().into_iter().map(|h| h.0).collect()
+    }
+
+    fn no_selection_status(&mut self, label: &str, command: &str, what: &str) {
+        self.status = format!(
+            "{label}（{command}）：请先在画布选中{what}（CADCraft 点选/框选；选中后底部会显示选中数量），再执行本命令"
+        );
+        self.push_history(self.status.clone());
+    }
+
+    fn run_align(&mut self, mode: crate::ops2d::AlignMode, label: &str, command: &str) {
+        let handles = self.selected_handles();
+        if handles.is_empty() {
+            self.no_selection_status(label, command, "至少 2 个对象（间距分布需 3 个）");
+            return;
+        }
+        let mut outcome: Result<(usize, usize, usize), String> = Err("画布未就绪".into());
+        let committed = live::edit_drawing_tx(&mut self.editor.session, mode.label(), |d| {
+            match crate::ops2d::plan_align(d, &handles, mode) {
+                Ok(moves) => {
+                    let (c, n) = crate::ops2d::apply_moves(d, self.cad_doc.as_mut(), &moves);
+                    outcome = Ok((moves.len(), c, n));
+                    true
+                }
+                Err(e) => {
+                    outcome = Err(e);
+                    false
+                }
+            }
+        });
+        self.status = match (committed, outcome) {
+            (true, Ok((m, c, n))) => {
+                self.log_event(serde_json::json!({
+                    "kind": "align_entities", "op": mode.label(), "moved": m, "canvas": c, "native": n
+                }));
+                format!(
+                    "{}（{command}）：按外接框平移 {m} 个对象（画布 {c} / 待保存 DWG {n} 同步；Ctrl+Z 可撤销画布）",
+                    mode.label()
+                )
+            }
+            (_, Err(e)) => format!("{label}（{command}）：未执行（{e}）"),
+            _ => format!("{label}（{command}）：未执行"),
+        };
+        self.push_history(self.status.clone());
+    }
+
+    fn run_text_op(&mut self, op: tianz_ui::TextOp, label: &str, command: &str) {
+        use tianz_ui::TextOp::*;
+        let handles = self.selected_handles();
+        if matches!(op, EqualHeight) {
+            let items = match self.editor.session.doc() {
+                Ok(d) => crate::ops2d::collect_texts(d, Some(&handles)),
+                Err(_) => Vec::new(),
+            };
+            if items.is_empty() {
+                self.no_selection_status(label, command, "文字对象（TEXT / MTEXT）");
+                return;
+            }
+            let default_h = items[0].height.max(10.0);
+            self.ask = Some(AskState {
+                title: "统一字高".into(),
+                label: format!("目标字高（当前选中 {} 个文字，第一个字高 {:.0} mm）", items.len(), default_h),
+                unit: "mm".into(),
+                value: default_h,
+                min: 10.0,
+                max: 100_000.0,
+                step: 10.0,
+                action: AskAction::TextHeight,
+            });
+            self.status = format!("{label}（{command}）：在弹窗里输入目标字高并点「确定」");
+            self.push_history(self.status.clone());
+            return;
+        }
+        if matches!(op, Extract) {
+            let res = match self.editor.session.doc() {
+                Ok(d) => {
+                    let hs = if handles.is_empty() { None } else { Some(handles.as_slice()) };
+                    let rows = crate::ops2d::extract_text_rows(d, hs);
+                    if rows.is_empty() {
+                        Err("图中（或选区里）没有可提取的文字".to_string())
+                    } else {
+                        (|| -> Result<(usize, std::path::PathBuf), String> {
+                            let dir = palpa_dwg::writeback::workspace_root().join("out/txt");
+                            std::fs::create_dir_all(&dir)
+                                .map_err(|e| format!("创建 {} 失败：{e}", dir.display()))?;
+                            let stamp = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|x| x.as_secs())
+                                .unwrap_or(0);
+                            let path = dir.join(format!("text-extract-{stamp}.txt"));
+                            let mut body = String::from("value\tx\ty\n");
+                            for (v, x, y) in &rows {
+                                body.push_str(&format!(
+                                    "{}\t{:.1}\t{:.1}\n",
+                                    v.replace('\n', " ").replace('\r', " "),
+                                    x,
+                                    y
+                                ));
+                            }
+                            std::fs::write(&path, body).map_err(|e| format!("写入失败：{e}"))?;
+                            Ok((rows.len(), path))
+                        })()
+                    }
+                }
+                Err(e) => Err(format!("画布文档不可用：{e}")),
+            };
+            self.status = match res {
+                Ok((n, path)) => {
+                    self.log_event(serde_json::json!({ "kind": "text_extract", "count": n, "file": path.display().to_string() }));
+                    format!("文字提取：{n} 条文字（值/x/y）已写入 {}（TSV，UTF-8）", path.display())
+                }
+                Err(e) => format!("{label}（{command}）：未执行（{e}）"),
+            };
+            self.push_history(self.status.clone());
+            return;
+        }
+        if handles.is_empty() {
+            self.no_selection_status(label, command, "文字对象（TEXT / MTEXT）");
+            return;
+        }
+        let mut outcome: Result<String, String> = Err("画布未就绪".into());
+        let committed = live::edit_drawing_tx(&mut self.editor.session, label, |d| {
+            let cad = self.cad_doc.as_mut();
+            let r = match op {
+                SnapRotation => {
+                    let (n, notes) = crate::ops2d::snap_text_rotations(d, cad, &handles, 5.0);
+                    if n == 0 {
+                        Err("所选文字转角都不在 5° 正交容差内（或已经是 0/90/180/270°）".to_string())
+                    } else {
+                        Ok(format!("转角自纠：{n} 个文字归正交（±5° 容差）：{}", notes.join("，")))
+                    }
+                }
+                ConvertKind => crate::ops2d::convert_text_kinds(d, cad, &handles).map(|(a, b)| {
+                    format!("文字转化：TEXT→MTEXT {a} 个，MTEXT→TEXT {b} 个（基础 CAD 单行/多行互转，新句柄画布与 DWG 一致）")
+                }),
+                Merge => crate::ops2d::merge_texts(d, cad, &handles).map(|(n, h)| {
+                    format!("文字合并：{n} 个文字合并为 1 个 MTEXT（段落用 \\P，新句柄 0x{h:X}）")
+                }),
+                T2S => crate::ops2d::traditional_to_simplified(d, cad, &handles).map(|(t, c)| {
+                    format!("繁简转换：{t} 个文字共 {c} 字转为简体（内置常用繁简表，非全字库）")
+                }),
+                AddFrame => crate::ops2d::add_text_frames(d, cad, &handles, 0.2).map(|(f, l)| {
+                    format!("文字加框：{f} 个文字外接框，共生成 {l} 条框线（同图层，画布与待保存 DWG 同步）")
+                }),
+                Swap => crate::ops2d::swap_two_texts(d, cad, &handles),
+                CutMid => crate::ops2d::split_texts_mid(d, cad, &handles).map(|(s, a)| {
+                    format!("文字打断：{s} 个文字按字符均分打断，新增 {a} 个文字（原文字留左半，后半为新文字）")
+                }),
+                EqualHeight | Extract => Err("内部错误：该操作应在前置分支处理".into()),
+            };
+            outcome = r;
+            outcome.is_ok()
+        });
+        self.status = match (committed, outcome) {
+            (true, Ok(msg)) => {
+                self.log_event(serde_json::json!({ "kind": "text_op", "op": label, "selected": handles.len() }));
+                msg
+            }
+            (_, Err(e)) => format!("{label}（{command}）：未执行（{e}）"),
+            _ => format!("{label}（{command}）：未执行"),
+        };
+        self.push_history(self.status.clone());
+    }
+
+    fn run_line_op(&mut self, op: tianz_ui::LineOp, label: &str, command: &str) {
+        let handles = self.selected_handles();
+        if handles.is_empty() {
+            let what = match op {
+                tianz_ui::LineOp::ConnectHandrail => "2 条直线（扶手段）",
+                _ => "至少 1 个图元（线/多段线）",
+            };
+            self.no_selection_status(label, command, what);
+            return;
+        }
+        let mut outcome: Result<String, String> = Err("画布未就绪".into());
+        let committed = live::edit_drawing_tx(&mut self.editor.session, label, |d| {
+            let cad = self.cad_doc.as_mut();
+            let r = match op {
+                tianz_ui::LineOp::ConnectHandrail => crate::ops2d::connect_two_lines(d, cad, &handles, 5000.0),
+                tianz_ui::LineOp::BoldCenter | tianz_ui::LineOp::BoldInward => {
+                    crate::ops2d::set_lineweight(d, cad, &handles, 50).map(|n| {
+                        format!("{label}：{n} 个图元线宽设为 0.50 mm（列表线宽，画布与待保存 DWG 同步；取消加粗可还原）")
+                    })
+                }
+                tianz_ui::LineOp::BoldClear => crate::ops2d::clear_lineweight(d, cad, &handles).map(|n| {
+                    format!("取消加粗：{n} 个图元线宽恢复 ByLayer")
+                }),
+            };
+            outcome = r;
+            outcome.is_ok()
+        });
+        self.status = match (committed, outcome) {
+            (true, Ok(msg)) => {
+                self.log_event(serde_json::json!({ "kind": "line_op", "op": label, "selected": handles.len() }));
+                msg
+            }
+            (_, Err(e)) => format!("{label}（{command}）：未执行（{e}）"),
+            _ => format!("{label}（{command}）：未执行"),
+        };
+        self.push_history(self.status.clone());
+    }
+
+    /// Start a click-placed 2D generator: open its small parameter window first.
+    fn handle_tool2d(&mut self, alias: &'static str, label: &str, command: &str) {
+        let Some(spec) = crate::tools2d::find(alias) else {
+            self.status = format!("{label}（{command}）：工具未登记（内部错误）");
+            self.push_history(self.status.clone());
+            return;
+        };
+        self.place_job = None;
+        self.dialog = None;
+        let params = spec.params();
+        self.tool_dlg = Some((spec, params));
+        self.status = format!("{}（{command}）：在参数框确认后点「在画布放置」", spec.title);
+        self.push_history(self.status.clone());
+    }
+
+    /// Parameter window for `tools2d` click generators (1–3 field values + optional text).
+    fn tool_dialog_window(&mut self, ctx: &egui::Context) {
+        let Some((spec, mut params)) = self.tool_dlg.take() else { return };
+        let mut open = true;
+        let mut do_place = false;
+        let mut cancel = false;
+        egui::Window::new(format!("{}（参数）", spec.title))
+            .open(&mut open)
+            .default_pos([280.0, 110.0])
+            .default_width(420.0)
+            .show(ctx, |ui| {
+                tianz_ui::apply_theme(ui);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{}（{} 点取点；生成标准 CAD 图元写入图层 {}，非原生参数化对象）",
+                        spec.prompt, spec.clicks, spec.layer
+                    ))
+                    .small()
+                    .color(TEXT_WEAK),
+                );
+                if spec.fields.is_empty() && spec.text_label.is_none() {
+                    ui.label("该工具无需参数，直接点下方按钮后在画布取点。");
+                }
+                if !spec.fields.is_empty() {
+                    egui::Grid::new("tool2d_grid").num_columns(2).show(ui, |ui| {
+                        for (i, f) in spec.fields.iter().enumerate() {
+                            row_drag(
+                                ui,
+                                &format!("{} ({})", f.label, f.unit),
+                                &mut params.nums[i],
+                                f.step,
+                                f.min..=f.max,
+                            );
+                        }
+                    });
+                }
+                if let Some(tl) = spec.text_label {
+                    ui.horizontal(|ui| {
+                        ui.label(tl);
+                        ui.add(egui::TextEdit::singleline(&mut params.text).desired_width(240.0));
+                    });
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if tianz_ui::primary_button(ui, &format!("在画布放置（{} 点）", spec.clicks), true) {
+                        do_place = true;
+                    }
+                    if ui.button("取消").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if do_place {
+            self.place_job = Some(PlaceJob::Tool2d(crate::tools2d::ToolPlace {
+                spec,
+                params,
+                pts: Vec::new(),
+            }));
+            self.status = self
+                .place_job
+                .as_ref()
+                .map(|j| j.prompt_text())
+                .unwrap_or_default();
+            self.push_history(format!("进入放置模式：{}", spec.title));
+            self.log_event(serde_json::json!({ "kind": "tool2d_start", "tool": spec.alias, "layer": spec.layer }));
+        } else if !cancel && open {
+            self.tool_dlg = Some((spec, params));
+        }
+    }
+
+    /// Numeric prompt window shared by selection tools and click-tool parameters.
+    fn ask_window(&mut self, ctx: &egui::Context) {
+        let Some(mut ask) = self.ask.take() else { return };
+        let mut open = true;
+        let mut ok = false;
+        let mut cancel = false;
+        egui::Window::new(ask.title.clone())
+            .open(&mut open)
+            .default_pos([320.0, 140.0])
+            .default_width(360.0)
+            .show(ctx, |ui| {
+                tianz_ui::apply_theme(ui);
+                ui.label(&ask.label);
+                egui::Grid::new("ask_grid").num_columns(2).show(ui, |ui| {
+                    row_drag(ui, &ask.unit, &mut ask.value, ask.step, ask.min..=ask.max);
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if tianz_ui::primary_button(ui, "确定", true) {
+                        ok = true;
+                    }
+                    if ui.button("取消").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if ok {
+            self.apply_ask(ask);
+        } else if !cancel && open {
+            self.ask = Some(ask);
+        }
+    }
+
+    fn apply_ask(&mut self, ask: AskState) {
+        match ask.action {
+            AskAction::TextHeight => {
+                let handles = self.selected_handles();
+                let mut outcome: Result<String, String> = Err("画布未就绪".into());
+                let committed = live::edit_drawing_tx(&mut self.editor.session, "统一字高", |d| {
+                    match crate::ops2d::set_text_heights(d, self.cad_doc.as_mut(), &handles, ask.value) {
+                        Ok(n) => {
+                            outcome = Ok(format!("统一字高：{n} 个文字字高设为 {:.0} mm（画布与待保存 DWG 同步）", ask.value));
+                            true
+                        }
+                        Err(e) => {
+                            outcome = Err(e);
+                            false
+                        }
+                    }
+                });
+                self.status = match (committed, outcome) {
+                    (true, Ok(msg)) => msg,
+                    (_, Err(e)) => format!("统一字高：未执行（{e}）"),
+                    _ => "统一字高：未执行".into(),
+                };
+                self.push_history(self.status.clone());
+            }
+            AskAction::RedLineBack => self.apply_redline_back(ask.value.max(1.0)),
+            AskAction::FilletRoad => self.apply_fillet_road(ask.value.max(1.0)),
+        }
+    }
+
+    fn start_fillet_road(&mut self, label: &str, command: &str) {
+        let handles = self.selected_handles();
+        let lines = match self.editor.session.doc() {
+            Ok(d) => palpa_cad::model_entities(d)
+                .into_iter()
+                .filter(|(h, k)| handles.contains(&h.0) && matches!(k, palpa_cad::doc::EntityKind::Line(_)))
+                .count(),
+            Err(_) => 0,
+        };
+        if lines < 2 {
+            self.status = format!(
+                "{label}（{command}）：请先在画布选中 2 条直线（当前选中 {} 条直线），再执行",
+                lines
+            );
+            self.push_history(self.status.clone());
+            return;
+        }
+        self.ask = Some(AskState {
+            title: "道路圆角".into(),
+            label: "圆角半径（mm；两直线夹角需非平行且半径不超过可用长度）".into(),
+            unit: "mm".into(),
+            value: 6000.0,
+            min: 100.0,
+            max: 100000.0,
+            step: 500.0,
+            action: AskAction::FilletRoad,
+        });
+        self.status = format!("{label}（{command}）：在弹窗里输入圆角半径并点「确定」");
+        self.push_history(self.status.clone());
+    }
+
+    fn apply_fillet_road(&mut self, radius: f64) {
+        let handles = self.selected_handles();
+        let mut outcome: Result<String, String> = Err("画布未就绪".into());
+        let committed = live::edit_drawing_tx(&mut self.editor.session, "道路圆角", |d| {
+            match crate::ops2d::fillet_two_lines(d, self.cad_doc.as_mut(), &handles, radius) {
+                Ok(msg) => {
+                    outcome = Ok(msg);
+                    true
+                }
+                Err(e) => {
+                    outcome = Err(e);
+                    false
+                }
+            }
+        });
+        self.status = match (committed, outcome) {
+            (true, Ok(msg)) => {
+                self.log_event(serde_json::json!({ "kind": "fillet_road", "radius": radius }));
+                msg
+            }
+            (_, Err(e)) => format!("道路圆角：未执行（{e}）"),
+            _ => "道路圆角：未执行".into(),
+        };
+        self.push_history(self.status.clone());
+    }
+
+    fn apply_redline_back(&mut self, dist: f64) {
+        let mut outcome: Result<String, String> = Err("画布未就绪".into());
+        let mut inst_opt = None;
+        let committed = live::edit_drawing_tx(&mut self.editor.session, "红线退让", |d| {
+            let Some((x0, y0, x1, y1)) = crate::tools2d::redline_bbox(d) else {
+                outcome = Err("SITE_REDLINE 图层没有红线（先执行「场地红线」）".into());
+                return false;
+            };
+            let (ix0, iy0, ix1, iy1) = (x0 + dist, y0 + dist, x1 - dist, y1 - dist);
+            if ix1 - ix0 < 500.0 || iy1 - iy0 < 500.0 {
+                outcome = Err(format!(
+                    "退让 {dist:.0} mm 后内缩过小（红线 {:.0}×{:.0} mm）",
+                    x1 - x0,
+                    y1 - y0
+                ));
+                return false;
+            }
+            let layer = crate::tools2d::L_REDLINE_BACK.to_string();
+            let mut prims: Vec<(String, crate::symbols::Prim)> = Vec::new();
+            for (a, b) in [([ix0, iy0], [ix1, iy0]), ([ix1, iy0], [ix1, iy1]), ([ix1, iy1], [ix0, iy1]), ([ix0, iy1], [ix0, iy0])] {
+                prims.push((layer.clone(), crate::symbols::Prim::Line(a, b)));
+            }
+            prims.push((
+                layer.clone(),
+                crate::symbols::Prim::CenterText {
+                    cx: (ix0 + ix1) / 2.0,
+                    cy: (iy0 + iy1) / 2.0,
+                    h: 320.0,
+                    value: format!("退让 {:.0}", dist),
+                },
+            ));
+            inst_opt = Some(crate::symbols::emit(d, self.cad_doc.as_mut(), "红线退让", (ix0, iy0), &prims));
+            outcome = Ok(format!(
+                "红线退让：原红线 {:.0}×{:.0} 内缩 {dist:.0} mm → {:.0}×{:.0}，写入图层 {layer}（标准几何，画布+DWG）",
+                x1 - x0,
+                y1 - y0,
+                ix1 - ix0,
+                iy1 - iy0
+            ));
+            true
+        });
+        self.status = match (committed, outcome) {
+            (true, Ok(msg)) => {
+                if let Some(inst) = inst_opt {
+                    self.sym_instances.push(inst);
+                }
+                msg
+            }
+            (_, Err(e)) => format!("红线退让：未执行（{e}）"),
+            _ => "红线退让：未执行".into(),
+        };
+        self.push_history(self.status.clone());
+    }
+
+    fn run_site_op(&mut self, op: tianz_ui::SiteOp, label: &str, command: &str) {
+        use tianz_ui::SiteOp::*;
+        match op {
+            HatchArea => {
+                let sel = self.selected_handles();
+                let res = match self.editor.session.doc() {
+                    Ok(d) => {
+                        let hs = if sel.is_empty() { None } else { Some(sel.as_slice()) };
+                        let (n, area) = crate::tools2d::hatch_area_m2(d, hs);
+                        if n == 0 {
+                            Ok(if sel.is_empty() {
+                                "填充面积：图中没有 HATCH 填充对象".to_string()
+                            } else {
+                                "填充面积：选区内没有 HATCH 填充对象".to_string()
+                            })
+                        } else {
+                            Ok(format!(
+                                "填充面积：{} HATCH {} 个，总面积 {area:.2} m²（边界顶点 shoelace；外环加/内孔减，弧段按弦近似）",
+                                if sel.is_empty() { "全部" } else { "选中" },
+                                n
+                            ))
+                        }
+                    }
+                    Err(e) => Err(format!("画布文档不可用：{e}")),
+                };
+                self.status = res.unwrap_or_else(|e| format!("{label}（{command}）：{e}"));
+                self.push_history(self.status.clone());
+            }
+            ParkingStatistic | TreeCount => {
+                let res = match self.editor.session.doc() {
+                    Ok(d) => {
+                        if matches!(op, ParkingStatistic) {
+                            let n = crate::tools2d::parking_label_count(d);
+                            if n == 0 {
+                                Ok("车位统计：SITE_PARKING 图层暂无编号车位（先用「车位布置」生成）".to_string())
+                            } else {
+                                Ok(format!("车位统计：SITE_PARKING 图层共 {n} 个编号车位（按编号文字计）"))
+                            }
+                        } else {
+                            let n = crate::tools2d::tree_count(d);
+                            if n == 0 {
+                                Ok("树木统计：SITE_TREE 图层暂无树木符号".to_string())
+                            } else {
+                                Ok(format!("树木统计：SITE_TREE 图层共 {n} 株乔木（按树冠圆计）"))
+                            }
+                        }
+                    }
+                    Err(e) => Err(format!("画布文档不可用：{e}")),
+                };
+                self.status = res.unwrap_or_else(|e| format!("{label}（{command}）：{e}"));
+                self.push_history(self.status.clone());
+            }
+            ParkingNumber => {
+                let mut outcome: Result<usize, String> = Err("画布未就绪".into());
+                let committed = live::edit_drawing_tx(&mut self.editor.session, label, |d| {
+                    match crate::tools2d::renumber_parking(d, self.cad_doc.as_mut()) {
+                        Ok(n) => {
+                            outcome = Ok(n);
+                            true
+                        }
+                        Err(e) => {
+                            outcome = Err(e);
+                            false
+                        }
+                    }
+                });
+                self.status = match (committed, outcome) {
+                    (true, Ok(n)) => format!("车位编号：{n} 个车位编号已按从上到下、从左到右重排为 1..{n}（画布与待保存 DWG 同步）"),
+                    (_, Err(e)) => format!("{label}（{command}）：未执行（{e}）"),
+                    _ => format!("{label}（{command}）：未执行"),
+                };
+                self.push_history(self.status.clone());
+            }
+            ParkingDelete => {
+                let mut outcome: Result<(usize, usize), String> = Err("画布未就绪".into());
+                let committed = live::edit_drawing_tx(&mut self.editor.session, label, |d| {
+                    let hs = crate::tools2d::layer_entity_handles(d, crate::tools2d::L_PARKING);
+                    for h in &hs {
+                        d.remove_entity(palpa_cad::doc::Handle(*h));
+                    }
+                    let native = self
+                        .cad_doc
+                        .as_mut()
+                        .map(|doc| palpa_dwg::writeback::remove_native_entities_on_layer(doc, crate::tools2d::L_PARKING))
+                        .unwrap_or(0);
+                    outcome = Ok((hs.len(), native));
+                    true
+                });
+                self.status = match (committed, outcome) {
+                    (true, Ok((0, 0))) => format!("{label}：SITE_PARKING 图层没有车位可删除"),
+                    (true, Ok((c, n))) => format!("删除车位：画布移除 {c} 个图元，待保存 DWG 移除 {n} 个（仅 SITE_PARKING 图层）"),
+                    (_, Err(e)) => format!("{label}（{command}）：未执行（{e}）"),
+                    _ => format!("{label}（{command}）：未执行"),
+                };
+                self.push_history(self.status.clone());
+            }
+            RedLineBack => {
+                let has = match self.editor.session.doc() {
+                    Ok(d) => crate::tools2d::redline_bbox(d).is_some(),
+                    Err(_) => false,
+                };
+                if !has {
+                    self.status = format!("{label}（{command}）：画布 SITE_REDLINE 图层没有红线（先执行「场地红线」）");
+                    self.push_history(self.status.clone());
+                    return;
+                }
+                self.ask = Some(AskState {
+                    title: "红线退让".into(),
+                    label: "退让距离（红线四边内缩，mm）".into(),
+                    unit: "mm".into(),
+                    value: 3000.0,
+                    min: 100.0,
+                    max: 50000.0,
+                    step: 200.0,
+                    action: AskAction::RedLineBack,
+                });
+                self.status = format!("{label}（{command}）：在弹窗里输入退让距离并点「确定」");
+                self.push_history(self.status.clone());
+            }
+            BuildOutline => {
+                let mut pts: Vec<(f64, f64)> = Vec::new();
+                for o in &self.objects {
+                    if let Some(w) = &o.wall {
+                        pts.push((w.start[0], w.start[1]));
+                        pts.push((w.end[0], w.end[1]));
+                    }
+                }
+                let hull = crate::tools2d::convex_hull(&pts);
+                if hull.len() < 3 {
+                    self.status = format!("{label}（{command}）：需至少 3 个墙轴线端点（当前 {} 个）", pts.len());
+                    self.push_history(self.status.clone());
+                    return;
+                }
+                let layer = crate::tools2d::L_OUTLINE.to_string();
+                let mut prims: Vec<(String, crate::symbols::Prim)> = Vec::new();
+                for i in 0..hull.len() {
+                    let a = hull[i];
+                    let b = hull[(i + 1) % hull.len()];
+                    prims.push((layer.clone(), crate::symbols::Prim::Line([a.0, a.1], [b.0, b.1])));
+                }
+                prims.push((
+                    layer.clone(),
+                    crate::symbols::Prim::Text { x: hull[0].0, y: hull[0].1, h: 350.0, value: "建筑轮廓（墙轴线凸包）".into() },
+                ));
+                let mut inst_opt = None;
+                let _ = live::edit_drawing_tx(&mut self.editor.session, label, |d| {
+                    inst_opt = Some(crate::symbols::emit(d, self.cad_doc.as_mut(), "建筑轮廓", hull[0], &prims));
+                    true
+                });
+                if let Some(inst) = inst_opt {
+                    self.sym_instances.push(inst);
+                    self.status = format!(
+                        "建筑轮廓：由 {} 个墙轴线端点计算凸包 {} 边，写入图层 {layer}（标准几何，画布+DWG 同步）",
+                        pts.len(),
+                        hull.len()
+                    );
+                } else {
+                    self.status = format!("{label}（{command}）：未执行（画布未就绪）");
+                }
+                self.push_history(self.status.clone());
+            }
+            CoordSheet => {
+                let mut rows: Vec<(String, f64, f64)> = Vec::new();
+                for o in &self.objects {
+                    if let Some((x, y)) = o.anchor {
+                        if rows.len() >= 40 {
+                            break;
+                        }
+                        rows.push((format!("{} {}", tianz_ui::type_label(o), o.handle), x, y));
+                    }
+                }
+                if rows.is_empty() {
+                    self.status = format!("{label}（{command}）：图中没有带锚点的对象（墙/门窗/柱/文字等）");
+                    self.push_history(self.status.clone());
+                    return;
+                }
+                let min_x = rows.iter().map(|r| r.1).fold(f64::INFINITY, f64::min);
+                let min_y = rows.iter().map(|r| r.2).fold(f64::INFINITY, f64::min);
+                let x0 = min_x;
+                let top = min_y - 3500.0;
+                let cols = [0.0, 1500.0, 5200.0, 8600.0, 12200.0];
+                let rh = 650.0;
+                let n = rows.len();
+                let bottom = top - rh * (n as f64 + 1.0);
+                let layer = crate::tools2d::L_COORD.to_string();
+                let mut prims: Vec<(String, crate::symbols::Prim)> = Vec::new();
+                let push_line = |prims: &mut Vec<(String, crate::symbols::Prim)>, a: [f64; 2], b: [f64; 2]| {
+                    prims.push((layer.clone(), crate::symbols::Prim::Line(a, b)));
+                };
+                for r in 0..=n + 1 {
+                    let y = top - rh * r as f64;
+                    push_line(&mut prims, [x0 + cols[0], y], [x0 + cols[4], y]);
+                }
+                for c in cols {
+                    push_line(&mut prims, [x0 + c, top], [x0 + c, bottom]);
+                }
+                let mut cell = |c: usize, r: usize, s: &str, h: f64| {
+                    prims.push((
+                        layer.clone(),
+                        crate::symbols::Prim::Text {
+                            x: x0 + cols[c] + 80.0,
+                            y: top - rh * r as f64 - rh * 0.72,
+                            h,
+                            value: s.to_string(),
+                        },
+                    ));
+                };
+                cell(0, 0, "序号", 280.0);
+                cell(1, 0, "对象", 280.0);
+                cell(2, 0, "X (mm)", 280.0);
+                cell(3, 0, "Y (mm)", 280.0);
+                for (i, (name, x, y)) in rows.iter().enumerate() {
+                    let r = i + 1;
+                    cell(0, r, &format!("{}", i + 1), 260.0);
+                    cell(1, r, name, 240.0);
+                    cell(2, r, &format!("{x:.1}"), 260.0);
+                    cell(3, r, &format!("{y:.1}"), 260.0);
+                }
+                let mut inst_opt = None;
+                let _ = live::edit_drawing_tx(&mut self.editor.session, label, |d| {
+                    inst_opt = Some(crate::symbols::emit(d, self.cad_doc.as_mut(), "坐标表", (x0, top), &prims));
+                    true
+                });
+                if let Some(inst) = inst_opt {
+                    self.sym_instances.push(inst);
+                    self.status = format!("生坐标表：{n} 个对象锚点已生成坐标表（图层 {layer}，普通线+文字，画布+DWG 同步）");
+                } else {
+                    self.status = format!("{label}（{command}）：未执行（画布未就绪）");
+                }
+                self.push_history(self.status.clone());
+            }
+        }
+    }
+
+    /// 房间排序 (TSortSpace): renumber native TCH_SPACE rooms left→right, top→bottom
+    /// and patch the native `s150` string of each record (self-verified writeback).
+    fn sort_room_numbers(&mut self, label: &str, command: &str) {
+        let mut idx: Vec<usize> = self
+            .objects
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| o.class == "TCH_SPACE")
+            .map(|(i, _)| i)
+            .collect();
+        if idx.is_empty() {
+            self.status = format!("{label}（{command}）：图中没有原生 TCH_SPACE 房间");
+            self.push_history(self.status.clone());
+            return;
+        }
+        idx.sort_by(|&a, &b| {
+            let pa = self.objects[a].anchor.unwrap_or((0.0, 0.0));
+            let pb = self.objects[b].anchor.unwrap_or((0.0, 0.0));
+            pa.0.total_cmp(&pb.0).then(pb.1.total_cmp(&pa.1))
+        });
+        let four_digit = self.objects.iter().any(|o| {
+            o.class == "TCH_SPACE"
+                && tianz_ui::json_text_of(o.fields.get("s150"))
+                    .and_then(|s| s.trim().parse::<i64>().ok())
+                    .is_some_and(|n| n >= 1000)
+        });
+        let start: i64 = if four_digit { 1001 } else { 1 };
+        let mut changes: Vec<(usize, String, String)> = Vec::new();
+        for (k, &i) in idx.iter().enumerate() {
+            let old = tianz_ui::json_text_of(self.objects[i].fields.get("s150")).unwrap_or_default();
+            let new = format!("{}", start + k as i64);
+            self.objects[i]
+                .fields
+                .insert("s150".to_string(), serde_json::Value::String(new.clone()));
+            changes.push((i, old, new));
+        }
+        let (mut patched, mut failed, mut skipped) = (0usize, 0usize, 0usize);
+        if let Some(doc) = self.cad_doc.as_mut() {
+            let schema = crate::tianz::schema_dir();
+            for (i, _, new) in &changes {
+                let o = &self.objects[*i];
+                if o.is_new && o.edit.native_tch_handle.is_none() {
+                    skipped += 1;
+                    continue;
+                }
+                let mut ov = std::collections::BTreeMap::new();
+                ov.insert(
+                    "s150".to_string(),
+                    palpa_codec::Value::Text { text: new.clone(), raw: Vec::new() },
+                );
+                let target = o.edit.native_tch_handle.as_deref().unwrap_or(&o.handle);
+                match palpa_dwg::writeback::patch_custom_entity(doc, target, &schema, &ov) {
+                    Ok(rep) if !rep.changed.is_empty() => patched += 1,
+                    Ok(_) => skipped += 1,
+                    Err(_) => failed += 1,
+                }
+            }
+        }
+        let sample: Vec<String> = changes
+            .iter()
+            .take(4)
+            .map(|(_, old, new)| format!("{}→{}", if old.is_empty() { "∅" } else { old.as_str() }, new))
+            .collect();
+        self.status = format!(
+            "房间排序：{} 个房间按位置（左→右、上→下）重编编号（{}…）；原生 TCH_SPACE s150 改写 {patched} 个，跳过 {skipped}，失败 {failed}（举例：{}）",
+            changes.len(),
+            start,
+            sample.join("，")
+        );
+        self.log_event(serde_json::json!({
+            "kind": "room_renumber", "rooms": changes.len(), "patched": patched, "skipped": skipped, "failed": failed
+        }));
+        self.push_history(self.status.clone());
     }
 
     fn run_command_line(&mut self) {
@@ -1756,6 +2648,14 @@ impl PalpaWindow {
     fn plan_tab_ui(&mut self, ui: &mut egui::Ui) {
         let mut do_solve = false;
         let mut do_export = false;
+        let mut do_seed = false;
+        let mut do_trace = false;
+        // PRD F6: the band can come from a real room, and the link back to that
+        // object stays on the plan so a reviewer can jump to the source.
+        let seed = self
+            .selected
+            .and_then(|i| self.objects.get(i).and_then(|o| plan_seed(o, i)));
+        let tracing = self.plan_source.is_some();
         {
             let f = &mut self.plan_form;
             egui::Grid::new("palpa_plan_form")
@@ -1784,6 +2684,47 @@ impl PalpaWindow {
             )
             .on_hover_text("");
             ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(seed.is_some(), egui::Button::new("用选中房间作带"))
+                    .on_hover_text("把选中 TCH_SPACE 的包围盒填进排布带，并记住来源房间")
+                    .clicked()
+                {
+                    do_seed = true;
+                }
+                if ui
+                    .add_enabled(tracing, egui::Button::new("回到源房间"))
+                    .on_hover_text("切回原图页签、选中来源房间并缩放到它")
+                    .clicked()
+                {
+                    do_trace = true;
+                }
+            });
+            if seed.is_none()
+                && self
+                    .selected
+                    .and_then(|i| self.objects.get(i))
+                    .is_some_and(|o| o.class == "TCH_SPACE")
+            {
+                ui.label(
+                    egui::RichText::new(
+                        "选中房间不是轴对齐矩形：包围盒不等于真实边界，不能直接作为已确认的带",
+                    )
+                    .small()
+                    .color(TEXT_WEAK),
+                );
+            }
+            if let Some(src) = &self.plan_source {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "带来源：{} · handle {} · {:.2} m²",
+                        src.label, src.handle, src.area_m2
+                    ))
+                    .small()
+                    .color(TEXT_WEAK),
+                );
+            }
+            ui.add_space(4.0);
             if ui
                 .add(egui::Button::new(egui::RichText::new("求解排房").color(INK).strong()).fill(ACCENT))
                 .clicked()
@@ -1809,6 +2750,25 @@ impl PalpaWindow {
 
         if do_solve {
             self.run_plan_now();
+        }
+        if do_seed {
+            if let Some(src) = &seed {
+                self.plan_form.length_mm = src.x1 - src.x0;
+                self.plan_form.depth_mm = src.y1 - src.y0;
+                self.plan_source = Some(src.clone());
+                self.status = format!(
+                    "带已取自源房间「{}」（{:.0}×{:.0} mm，{:.2} m²，handle {}）；求解后可「回到源房间」回溯",
+                    src.label,
+                    src.x1 - src.x0,
+                    src.y1 - src.y0,
+                    src.area_m2,
+                    src.handle
+                );
+                self.push_history(self.status.clone());
+            }
+        }
+        if do_trace {
+            self.trace_plan_source();
         }
         if do_export {
             let source = self.source_path.clone();
@@ -2344,6 +3304,39 @@ impl PalpaWindow {
             });
         }
     }
+
+    /// PRD F6 trace-back: switch to the source drawing tab, select the room the
+    /// band came from, and frame it.
+    fn trace_plan_source(&mut self) {
+        let Some(src) = self.plan_source.clone() else {
+            return;
+        };
+        if !self.objects.iter().any(|o| o.handle == src.handle) {
+            self.status = format!(
+                "回溯源房间失败：当前图里已找不到 handle {}（可能换了图纸）",
+                src.handle
+            );
+            return;
+        }
+        self.editor.session.active = self.source_doc;
+        self.selected = Some(src.object);
+        let index = self.editor.session.active;
+        if let Some(state) = self.editor.session.docs.get_mut(index) {
+            state.set_view_quiet(cadcraft_engine::View {
+                center: palpa_cad::geom::Vec2::new((src.x0 + src.x1) / 2.0, (src.y0 + src.y1) / 2.0),
+                height: ((src.y1 - src.y0).max(src.x1 - src.x0) * 1.8).max(1000.0),
+            });
+        }
+        self.status = format!(
+            "已回到源房间「{}」（handle {}，{:.2} m²）：排布带取自它的包围盒 {:.0}×{:.0} mm",
+            src.label,
+            src.handle,
+            src.area_m2,
+            src.x1 - src.x0,
+            src.y1 - src.y0
+        );
+        self.push_history(self.status.clone());
+    }
 }
 
 fn writeback_remove(doc: &mut acadrust::CadDocument, handles: &[u64]) {
@@ -2381,6 +3374,7 @@ fn main() -> eframe::Result<()> {
 
     let mut session = Session::empty();
     let mut initial_view: Option<(f64, f64, f64, f64)> = None;
+    let mut source_doc = 0usize;
     let mut objects = Vec::new();
     let mut cad_doc: Option<acadrust::CadDocument> = None;
     if let Some(path) = &path {
@@ -2393,6 +3387,7 @@ fn main() -> eframe::Result<()> {
                 let framed = palpa_cad::preview::model_extents(&drawing);
                 let index =
                     session.open_drawing(drawing, &title, None); // path=None → qsave routes to safe ui.saveas (no-op), never overwrites source DWG
+                source_doc = index;
                 if !framed.is_empty() {
                     session.docs[index].set_view_quiet(cadcraft_engine::View {
                         center: framed.center(),
@@ -2478,6 +3473,8 @@ fn main() -> eframe::Result<()> {
         plan_drawing: None,
         plan_summary: String::new(),
         plan_run_count: 0,
+        plan_source: None,
+        source_doc,
         demo_done: false,
         pending_view: initial_view.map(|(cx, cy, w, h)| (cx, cy, w, h, 5)),
         sym_dlg: None,
@@ -2486,6 +3483,8 @@ fn main() -> eframe::Result<()> {
         room_accum: None,
         mono_backup: None,
         native_qe: NativeQeState::default(),
+        ask: None,
+        tool_dlg: None,
     };
 
     let options = eframe::NativeOptions {
@@ -2571,5 +3570,70 @@ fn window_icon() -> egui::IconData {
         rgba: image.into_raw(),
         width,
         height,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    fn room_fields() -> BTreeMap<String, serde_json::Value> {
+        let mut fields = BTreeMap::new();
+        fields.insert("s158".into(), json!({"text": "会议室"}));
+        fields.insert(
+            "poly1b0".into(),
+            json!({"pts": [
+                {"xy": [0.0, 0.0]},
+                {"xy": [4000.0, 0.0]},
+                {"xy": [4000.0, 3000.0]},
+                {"xy": [0.0, 3000.0]},
+            ]}),
+        );
+        fields
+    }
+
+    #[test]
+    fn a_room_seeds_the_band_and_keeps_the_trace_back() {
+        let fields = room_fields();
+        let seed = plan_seed_from("TCH_SPACE", "0xFF10", &fields, 7).expect("room seeds a band");
+        assert_eq!(seed.object, 7, "object index travels with the seed");
+        assert_eq!(seed.handle, "0xFF10");
+        assert_eq!(seed.label, "会议室");
+        assert_eq!((seed.x0, seed.y0, seed.x1, seed.y1), (0.0, 0.0, 4000.0, 3000.0));
+        assert!((seed.area_m2 - 12.0).abs() < 1e-9, "4.0 x 3.0 m");
+    }
+
+    #[test]
+    fn only_native_rooms_seed_a_band() {
+        let fields = room_fields();
+        assert!(plan_seed_from("TCH_WALL", "0x1", &fields, 0).is_none());
+        let empty = BTreeMap::new();
+        assert!(plan_seed_from("TCH_SPACE", "0x2", &empty, 0).is_none());
+    }
+
+    #[test]
+    fn a_non_rectangular_room_cannot_seed_a_band() {
+        // L-shape: 4000x3000 box minus a 2000x1500 corner → 30 % smaller than
+        // its bounding box, so it must be refused rather than delivered as a
+        // confirmed rectangle (PRD v1.3 第五批 P0).
+        let mut fields = BTreeMap::new();
+        fields.insert("s158".into(), json!({"text": "L 形房间"}));
+        fields.insert(
+            "poly1b0".into(),
+            json!({"pts": [
+                {"xy": [0.0, 0.0]},
+                {"xy": [4000.0, 0.0]},
+                {"xy": [4000.0, 1500.0]},
+                {"xy": [2000.0, 1500.0]},
+                {"xy": [2000.0, 3000.0]},
+                {"xy": [0.0, 3000.0]},
+            ]}),
+        );
+        assert!(
+            plan_seed_from("TCH_SPACE", "0xFF20", &fields, 3).is_none(),
+            "an L-shaped room has no rectangular band"
+        );
     }
 }

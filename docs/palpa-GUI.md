@@ -352,3 +352,31 @@ python3 tools/arx/winres.py strings out/arx/sys24x64/tch_kerncmd.arx --json out/
 - **审计测试**：`triage.rs` 的 `triage_partitions_every_unimplemented_catalog_entry` 反向从 428 条目录重新计算 `wired`/`forward` 未覆盖集合，断言恰好 321 个条目 / 320 个唯一别名，`ROWS` 恰好 320 行、无重复、无遗漏、每行别名都不在 `wired`/`forward` 中，并逐桶断言计数 `F=10, N1=39, N2=29, G=135, K=61, L=40, U=6`（唯一别名口径；G 条目口径 136）。
 - **数据来源全部本地可查**：`tch_commands.tsv`、`out/arx/gui/*.dialogs.json`（215 对话框）、`out/arx/classes.tsv`（106 个 TDb 类）、`schema/classes/*.toml`（36 份 schema）、`cadcraft-engine 1.4.7` 源码命令注册表（386 个命令）。
 
+### 九版（2026-12-28）：按盘点「都干」— F 10 全转发 + 2D 工具/普通几何 66 条落地 + 原生房间重排（可执行 183 条）
+
+首轮盘点（八版）之后的本轮执行：把 `F` 10 条、`N1` 中 7 条、`G` 中 59 条（共 76 个唯一别名）接成真实可执行能力。**428 总表：105 条原生/工具/参数接入 + 78 条转发 = 183 条可执行；剩余 245 条（244 唯一别名）继续由 `triage.rs` 逐条说明（F 0 / N1 32 / N2 29 / G 76 / K 61 / L 40 / U 6）。**
+
+#### 1. 转发扩充 10 条（`forward.rs` 66 → 76 个唯一别名，68 → 78 个条目）
+`TMkHide`→`hideobjects`、`TLocVis`→`isolateobjects`、`TUnHide`→`unisolateobjects`、`TModElev`→`flatten`、`ParallelEnt`→`offset`（Through）、`TSaveView`→`view`、`TMakeVPNew`→`mview`、`TSplitSheet`→`table.break`、`tzbd`→`compare`、`TBindReference`→`-xref`（Bind）。全部由原有循环测试核对：目标在 `cadcraft-engine 1.4.7` 注册表存在且带交互状态机；说明文字写清边界（会话级隐藏、仅 CADCraft 原生 TABLE、多视口对象不等价等）。
+
+#### 2. `ops2d.rs`（新）：选择集驱动的标准 CAD 编辑（21 条 + filroad）
+- **对齐/间距 8 条**：`ALXLEFT/ALXRIGHT/ALXMID/ALYTOP/ALYBOTTOM/ALYMID/HoriDistribution/VertDistribution`。操作对象 = CADCraft 当前选择集（`session.selection()`），用 `entity_bounds` 求每个图元外接框，按「齐边/居中/等间隙」算平移量；**同一批句柄同时平移 `Drawing` 与 `CadDocument`**（复用桥接保留句柄不变量；扩展 `writeback::transform_native_geometry` 支持 Arc/Ellipse/MText/Point/Insert）。
+- **文字 11 条**：`TTextAdjust` 转角正交自纠（±5° 容差）、`TTextConv` TEXT↔MTEXT 互转（明确为基础 CAD 等价，不是 TCH_TEXT）、`TTextMerge` 并为 MTEXT（`\P` 分段）、`TBIG5_GB` 内置常用繁简表、`TEqualTextHeight` 数值弹窗设字高、`TTextAddFrame` 同图层四线外框、`TTextExchange` 两字互换、`TTextCut` 按字符均分打断（原对象留左半）、`TTextraText` 提取到 `out/txt/text-extract-*.txt`（TSV）、`TCurveText` 三点圆弧逐字排布、`TDriftLabel` 轴号示意。
+- **剖面线工具 4 条**：`TConnectHandRail`（选两条直线延长/裁剪到交点，≤5 m）、`sltoplc2`/`sltopli2`（线宽 0.50 mm）、`pltosl`（恢复 ByLayer）。`filroad` 道路圆角：选两条直线 + 半径弹窗，切线弧折线 + 两线裁到切点（半径过大/平行拒绝并说明）。
+- **双写细节**：新图元（MTEXT、打断后半段、框线）由 `Drawing::new_handle()` 取号并**用同一句柄写入 `CadDocument`**（acadrust `add_entity` 保留预设句柄），因此新建实体仍可被后续操作/另存 DWG 正确同步。`writeback.rs` 新增 `patch_native_text`、`add_mtexts`、`add_rotated_texts`、`set_native_lineweight`、`set_native_line_points`、`remove_native_entities_on_layer`；`symbols.rs` 新增 `Prim::RotText`（旋转单行文字），`emit` 同步写画布与原生 TEXT。
+
+#### 3. `tools2d.rs`（新）：30 个取点工具（参数窗 + 1–3 点 + 实时预览 + 连续放置）
+- **剖面局部构件 11 条**（`PALPA_SECT` 图层，普通图元）：`sdwall`（双线墙+45° 斜线填充）、`sdfloor`、`sfloor1`（预制板分缝）、`sbeam`（剖断梁+斜杠）、`TSectWin`（窗框+双玻线+窗台）、`MCGL` 过梁、`sroof` 檐口线脚、`TSectStair`（踏步锯齿+斜板+填充）、`rltplib`（栏杆立杆）、`handrail`（扶手双线+立柱托架）、`handrail1`（栏板+填充）。
+- **场地布置 16 条**：`DrawRedLine`（红线矩形+角点）、`TRoad`（双边线+端封+中心虚线）、`TRoadElev`/`tzele`（复用标准标高符号）、`TRoadGrade`（坡向箭头+`i=% L=m` 文字）、`TRoadWideDim`（尺寸线+界线+文字）、`TArcRadDim`（三点圆弧+半径线+`R=`）、`TUndergroundRamp`（双边线+人字箭头+文字）、`TParkingSpace`（沿排向按车位宽排布+编号）、`TMultTree`（矩形网格树符号，>4000 株拒绝）、`TSingleTree`、`tlandscape`、`TCOORDGRID`（网格+坐标文字，>20000 格拒绝）、`TWINDROSE`（严格校验 8 向风频，圆/辐射线/折线/方位字）、`TLayoutLegend`（标准图例框 4 行）、`TTreeNameLable`（树圈+引线+树名）。
+- **其他 3 条**：`TLStair` 直线梯段（`STAIR` 图层：双边线+踏步线+上行箭头+文字；非原生 `TCH_LINESTAIR`）、`TCurveText`、`TDriftLabel`。
+- **参数**：每个工具带 `ToolSpec` 字段表（DragValue 范围/步长 + 可选文字），`PlaceJob::Tool2d` 复用 `PlaceStep::SymbolPlaced` 与 `sym_instances` 追踪；预览按当前取点实时重算。
+
+#### 4. 立即命令（9 条）+ 原生路由（6 条）
+- **场地立即命令**（`tools2d` 辅助函数）：`TBuildOutLine`（全部 `TCH_WALL` 轴线端点凸包 → `SITE_OUTLINE`，带说明文字）、`TParkingStatistic`（`SITE_PARKING` 数字编号计数）、`TParkingNumber`（按上→下、左→右重排编号，画布与 DWG 同改）、`TParkingDelete`（清空 `SITE_PARKING` 画布与原生图层）、`TTreeCount`（`SITE_TREE` 树冠圆计数）、`TRedLineBack`（`SITE_REDLINE` 矩形内缩，距离弹窗 → `SITE_REDLINE_BACK`）、`TCoordSheet`（对象锚点坐标表，最多 40 行）、`THatchArea`（HATCH 边界 shoelace，外环加/内孔减，弧段按弦近似；有选区按选区，否则全图）。
+- **原生批量**：`TSortSpace` 房间排序 — 按位置重排 `TCH_SPACE.s150` 并逐条 `patch_custom_entity` 自校验写回（4 位编号沿用 1001 起，否则 1 起），状态栏列出改写/跳过/失败计数与样例。
+- **参数窗路由**：`TCornColu`/`TFortiColu`/`TPolyColu` → 柱参数窗；`TChEWallHeight`/`TExtThick` → 墙体参数窗（均有选中对象带入与原生写回/克隆路径）。
+
+#### 5. 交互、测试、边界
+- **交互**：选择类命令要求先在 CADCraft 画布点选/框选；未选时状态栏如实提示。取点工具：命令面板点击 → 参数窗 → 「在画布放置」→ 画布点击（1–3 点，带预览）→ 连续放置，Esc/右键退出。`edit_drawing_tx` 事务包住每次修改，画布可 Ctrl+Z。
+- **测试**（`cargo test --workspace` 全过，含新增）：`ops2d` 5 项（对齐/间距双文档同句柄、文字双写与繁简、框/互换/合并/打断/线宽、TEXT↔MTEXT 同句柄同步、圆角裁切与拒绝、直线接头）、`tools2d` 4 项（30 个工具默认参数全部可生成、剖面结构计数、车位/树/风玫瑰校验、图层计数/重排/凸包）、`triage` 划分测试（剩余 245 条目/244 别名、桶计数、无重复无遗漏）、`forward` 循环测试（76 个别名）、`wired` 计数 105。
+- **诚实边界**：`G` 类产物全部是**标准 CAD 图元/文字**，界面与本文均标注非原生；`TTextConv` 是 TEXT↔MTEXT 不是 TCH_TEXT；剖面/场地符号为简化标准图元（不画真三维屋顶/结构计算）；`TWINDROSE` 为 8 向折线；`TParkingStatistic`/`TTreeCount` 按 Palpa 自己生成的图层文字/圆计数；`THatchArea` 弧段按弦近似。剩余 245 条按 `docs/CATALOG-321-INVENTORY.md` 第六节继续；`K`(61)/`L`(40) 不伪造，`N1` 32 条需逐条样本级写回验证（尤其 15 条尺寸标注编辑），`N2` 29 条仍需 ARX 字段实证。

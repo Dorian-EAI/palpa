@@ -1014,6 +1014,41 @@ pub fn transform_native_geometry(
                     n += 1;
                 }
             }
+            EntityType::Arc(a) => {
+                if let Some((nx, ny)) = f(a.center.x, a.center.y) {
+                    a.center.x = nx;
+                    a.center.y = ny;
+                    n += 1;
+                }
+            }
+            EntityType::Ellipse(e) => {
+                if let Some((nx, ny)) = f(e.center.x, e.center.y) {
+                    e.center.x = nx;
+                    e.center.y = ny;
+                    n += 1;
+                }
+            }
+            EntityType::MText(m) => {
+                if let Some((nx, ny)) = f(m.insertion_point.x, m.insertion_point.y) {
+                    m.insertion_point.x = nx;
+                    m.insertion_point.y = ny;
+                    n += 1;
+                }
+            }
+            EntityType::Point(p) => {
+                if let Some((nx, ny)) = f(p.location.x, p.location.y) {
+                    p.location.x = nx;
+                    p.location.y = ny;
+                    n += 1;
+                }
+            }
+            EntityType::Insert(i) => {
+                if let Some((nx, ny)) = f(i.insert_point.x, i.insert_point.y) {
+                    i.insert_point.x = nx;
+                    i.insert_point.y = ny;
+                    n += 1;
+                }
+            }
             _ => {}
         }
     }
@@ -1126,6 +1161,31 @@ pub fn add_texts(doc: &mut CadDocument, layer: &str, items: &[(f64, f64, f64, &s
     out
 }
 
+/// Add rotated model-space TEXT entities `(x, y, height, rotation_rad, value)`.
+pub fn add_rotated_texts(
+    doc: &mut CadDocument,
+    layer: &str,
+    items: &[(f64, f64, f64, f64, &str)],
+) -> Vec<u64> {
+    ensure_layer(doc, layer, None);
+    let lh = layer_handle_of(doc, layer);
+    let mut out = Vec::new();
+    for &(x, y, h, rot, text) in items {
+        let mut t = acadrust::Text::new();
+        t.common.layer = layer.to_string();
+        t.common.layer_handle = lh;
+        t.value = text.to_string();
+        t.insertion_point = Vector3::new(x, y, 0.0);
+        t.height = h;
+        t.rotation = rot;
+        t.style = "Standard".to_string();
+        if let Ok(hd) = doc.add_entity(EntityType::Text(t)) {
+            out.push(hd.value());
+        }
+    }
+    out
+}
+
 /// Add model-space TEXT entities centered horizontally & vertically at `(cx, cy)`.
 pub fn add_centered_texts(doc: &mut CadDocument, layer: &str, items: &[(f64, f64, f64, &str)]) -> Vec<u64> {
     use acadrust::entities::{TextHorizontalAlignment, TextVerticalAlignment};
@@ -1168,16 +1228,128 @@ pub fn update_texts_near(doc: &mut CadDocument, x: f64, y: f64, new_text: &str, 
 
 /// Rewrite `value` of a standard TEXT entity by numeric handle (for 重排轴号 / 标高改值).
 pub fn set_text_value_by_handle(doc: &mut CadDocument, handle: u64, new_text: &str) -> bool {
+    patch_native_text(doc, handle, Some(new_text), None, None, None)
+}
+
+/// Edit a native TEXT or MTEXT record in place: content, height, rotation (radians)
+/// and insertion point. Only the `Some(..)` parts are touched.
+pub fn patch_native_text(
+    doc: &mut CadDocument,
+    handle: u64,
+    value: Option<&str>,
+    height: Option<f64>,
+    rotation: Option<f64>,
+    insert: Option<(f64, f64)>,
+) -> bool {
     let h = Handle::new(handle);
     for ent in doc.entities_mut() {
-        if let EntityType::Text(t) = ent {
-            if t.common.handle == h {
-                t.value = new_text.to_string();
+        match ent {
+            EntityType::Text(t) if t.common.handle == h => {
+                if let Some(v) = value {
+                    t.value = v.to_string();
+                }
+                if let Some(ht) = height {
+                    t.height = ht;
+                }
+                if let Some(r) = rotation {
+                    t.rotation = r;
+                }
+                if let Some((x, y)) = insert {
+                    t.insertion_point.x = x;
+                    t.insertion_point.y = y;
+                    if let Some(ap) = &mut t.alignment_point {
+                        ap.x = x;
+                        ap.y = y;
+                    }
+                }
+                return true;
+            }
+            EntityType::MText(m) if m.common.handle == h => {
+                if let Some(v) = value {
+                    m.value = v.to_string();
+                }
+                if let Some(ht) = height {
+                    m.height = ht;
+                }
+                if let Some(r) = rotation {
+                    m.rotation = r;
+                }
+                if let Some((x, y)) = insert {
+                    m.insertion_point.x = x;
+                    m.insertion_point.y = y;
+                }
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Add model-space MTEXT entities `(x, y, height, value)` on `layer`, returning handles.
+pub fn add_mtexts(doc: &mut CadDocument, layer: &str, items: &[(f64, f64, f64, &str)]) -> Vec<u64> {
+    ensure_layer(doc, layer, None);
+    let lh = layer_handle_of(doc, layer);
+    let mut out = Vec::new();
+    for &(x, y, h, text) in items {
+        let mut m = acadrust::MText::new();
+        m.common.layer = layer.to_string();
+        m.common.layer_handle = lh;
+        m.value = text.to_string();
+        m.insertion_point = Vector3::new(x, y, 0.0);
+        m.height = h;
+        m.style = "Standard".to_string();
+        if let Ok(hd) = doc.add_entity(EntityType::MText(Box::new(m))) {
+            out.push(hd.value());
+        }
+    }
+    out
+}
+
+/// Set the explicit lineweight (1/100 mm) of entities by handle; returns count changed.
+pub fn set_native_lineweight(doc: &mut CadDocument, handles: &[u64], mm100: i16) -> usize {
+    use acadrust::LineWeight;
+    let hs: std::collections::HashSet<Handle> = handles.iter().map(|h| Handle::new(*h)).collect();
+    let mut n = 0;
+    for ent in doc.entities_mut() {
+        let h = ent.common().handle;
+        if hs.contains(&h) {
+            ent.common_mut().line_weight = LineWeight::Value(mm100.clamp(0, 211));
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Overwrite both endpoints of a native LINE entity by handle.
+pub fn set_native_line_points(doc: &mut CadDocument, handle: u64, a: (f64, f64), b: (f64, f64)) -> bool {
+    let h = Handle::new(handle);
+    for ent in doc.entities_mut() {
+        if let EntityType::Line(l) = ent {
+            if l.common.handle == h {
+                l.start.x = a.0;
+                l.start.y = a.1;
+                l.end.x = b.0;
+                l.end.y = b.1;
                 return true;
             }
         }
     }
     false
+}
+
+/// Remove every entity on `layer` (by name) from `doc`; returns removed count.
+pub fn remove_native_entities_on_layer(doc: &mut CadDocument, layer: &str) -> usize {
+    let hs: Vec<Handle> = doc
+        .entities()
+        .filter(|e| e.common().layer == layer)
+        .map(|e| e.common().handle)
+        .collect();
+    let n = hs.len();
+    if n > 0 {
+        doc.remove_entities(hs);
+    }
+    n
 }
 
 /// Remove entities by handle from `doc` (unlists from block records too).

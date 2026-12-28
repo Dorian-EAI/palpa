@@ -157,6 +157,35 @@ enum Cmd {
         /// Write candidate differences (JSON; single case/site only)
         #[arg(long)]
         diff: Option<PathBuf>,
+        /// Formal selection: 1-based candidate index. Needs `--selection`.
+        /// Without it every sheet is stamped as a draft (PRD F6).
+        #[arg(long, value_name = "N", requires = "selection")]
+        select: Option<usize>,
+        /// Selection record (JSON) proving the candidate was reviewed:
+        /// `{"candidate": N, "reviewed": true, "verification": "passed", "id": …}`
+        #[arg(long, value_name = "PATH")]
+        selection: Option<PathBuf>,
+    },
+    /// Blind-test scoring (PRD §7): reconstruct the space graph and compare it
+    /// with human labels — room IoU, precision/recall, door-connection F1
+    Bench {
+        /// Labels JSON: { drawing, rooms: [{id, polygon, area_m2}], doors: [{center, rooms}] }
+        labels: PathBuf,
+        /// Write the report (JSON)
+        #[arg(long)]
+        json: Option<PathBuf>,
+        /// IoU raster cell, mm
+        #[arg(long, default_value_t = 50.0)]
+        cell: f64,
+        /// Minimum IoU for a one-to-one room match
+        #[arg(long, default_value_t = 0.5)]
+        iou: f64,
+        /// Door-centre match tolerance, mm
+        #[arg(long, default_value_t = 300.0)]
+        door_tol: f64,
+        /// Endpoint snap tolerance for the reconstruction, mm
+        #[arg(long, default_value_t = 2.0)]
+        tol: f64,
     },
     /// Reconstruct rooms from the drawing's Tianzheng walls (axis + left/right widths)
     Space {
@@ -1192,6 +1221,8 @@ fn run() -> Result<(), String> {
             site,
             manifest,
             diff,
+            select,
+            selection,
         } => {
             use palpa_plan::{
                 outcome_json, prd_case, solve, solve_locked, Lock, Obstacle, Outcome, Search,
@@ -1418,6 +1449,10 @@ fn run() -> Result<(), String> {
                 }
             }
 
+            // PRD F6: a sheet is a draft unless the caller proves a reviewed
+            // selection. Validated once, before anything is written.
+            let stamp = plan_stamp(select, selection.as_deref(), &sheets)?;
+
             if let Some(path) = &json {
                 let v = serde_json::json!({ "cases": report });
                 let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
@@ -1448,6 +1483,7 @@ fn run() -> Result<(), String> {
                         band,
                         locks,
                         &sheet_title,
+                        &stamp,
                     );
                     if let Some(parent) = target.parent() {
                         let _ = std::fs::create_dir_all(parent);
@@ -2185,6 +2221,128 @@ fn run() -> Result<(), String> {
                 );
             }
         },
+        Cmd::Bench {
+            labels,
+            json,
+            cell,
+            iou,
+            door_tol,
+            tol,
+        } => {
+            use palpa_plan::bench::{BenchConfig, DetectedDoor, DetectedRoom, Labels};
+            let text = std::fs::read_to_string(&labels)
+                .map_err(|e| format!("read {}: {e}", labels.display()))?;
+            let label_set = Labels::from_json(&text)?;
+            let drawing = label_set
+                .drawing
+                .clone()
+                .ok_or("labels.drawing 必填：图纸路径（相对 labels 文件所在目录）")?;
+            let drawing_path = {
+                let candidate = std::path::PathBuf::from(&drawing);
+                if candidate.is_absolute() {
+                    candidate
+                } else {
+                    labels
+                        .parent()
+                        .unwrap_or_else(|| std::path::Path::new("."))
+                        .join(candidate)
+                }
+            };
+            let registry = Registry::load_dir(&cli.schema_dir).map_err(|e| e.to_string())?;
+            let input = mcp::space_input(&drawing_path, &registry)?;
+            let rec = palpa_plan::space::reconstruct(&input.walls, &input.openings, tol);
+
+            let rooms: Vec<DetectedRoom> = rec
+                .rooms
+                .iter()
+                .enumerate()
+                .map(|(i, room)| DetectedRoom {
+                    id: format!("room#{}", i + 1),
+                    polygon: room.polygon.clone(),
+                    area_m2: room.area_m2,
+                })
+                .collect();
+            let doors: Vec<DetectedDoor> = rec
+                .doors
+                .iter()
+                .filter(|door| door.kind == 0)
+                .map(|door| DetectedDoor {
+                    center: door.center,
+                    rooms: [door.rooms.0, door.rooms.1]
+                        .into_iter()
+                        .flatten()
+                        .map(|i| format!("room#{}", i + 1))
+                        .collect(),
+                })
+                .collect();
+
+            let config = BenchConfig {
+                cell_mm: cell,
+                iou_match: iou,
+                iou_target: 0.95,
+                door_tol_mm: door_tol,
+            };
+            let report = palpa_plan::bench::score(&label_set, &rooms, &doors, &config);
+
+            println!(
+                "rooms   {}/{} matched · precision {:.3} · recall {:.3} · F1 {:.3}",
+                report.pairs.len(),
+                report.label_rooms,
+                report.precision,
+                report.recall,
+                report.f1
+            );
+            println!(
+                "outline mean IoU {:.4} · min {:.4} · ≥0.95 {:.1}%",
+                report.mean_iou,
+                report.min_iou,
+                report.share_at_target * 100.0
+            );
+            println!(
+                "area    P95 relative error {:.2}% (matched {} pair(s))",
+                report.p95_area_error * 100.0,
+                report.pairs.len()
+            );
+            println!(
+                "doors   {}/{} matched · {} correct · F1 {:.3}",
+                report.doors.matched, report.doors.detected, report.doors.correct, report.doors.f1
+            );
+            if !report.missing.is_empty() {
+                println!("missing {}", report.missing.join(", "));
+            }
+            if !report.extra.is_empty() {
+                println!("extra   {}", report.extra.join(", "));
+            }
+            let gates = report.gates();
+            let failed: Vec<String> = gates
+                .as_object()
+                .map(|obj| {
+                    obj.iter()
+                        .filter(|(_, v)| v.as_bool() != Some(true))
+                        .map(|(k, _)| k.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            println!(
+                "gates   {}",
+                if failed.is_empty() {
+                    "全部通过".to_string()
+                } else {
+                    format!("未通过：{}", failed.join(", "))
+                }
+            );
+
+            if let Some(path) = &json {
+                let text = serde_json::to_string_pretty(&report.to_json())
+                    .map_err(|e| e.to_string())?;
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                std::fs::write(path, text)
+                    .map_err(|e| format!("write {}: {e}", path.display()))?;
+                println!("report written to {}", path.display());
+            }
+        }
         Cmd::Mcp {
             store,
             role,
@@ -2962,6 +3120,77 @@ fn undo_patch(patch: Option<&serde_json::Value>) -> Result<Option<serde_json::Va
 }
 
 /// `out/plan.svg` + case "A" → `out/plan-a.svg`; no extension → `dir-a`.
+/// PRD F6 delivery gate. Without `--select` the sheet is a watermarked draft; a
+/// formal selection must name a candidate that exists, prove it was reviewed and
+/// carry the selection record that gets printed on the sheet.
+fn plan_stamp(
+    select: Option<usize>,
+    selection: Option<&std::path::Path>,
+    sheets: &[(
+        String,
+        palpa_plan::Demand,
+        palpa_plan::Band,
+        Vec<palpa_plan::Lock>,
+        palpa_plan::Search,
+        palpa_plan::Outcome,
+    )],
+) -> Result<palpa_plan::sheet::SheetStamp, String> {
+    use palpa_plan::sheet::SheetStamp;
+    let Some(index) = select else {
+        return Ok(SheetStamp::draft("未选案"));
+    };
+    if sheets.len() != 1 {
+        return Err("SELECTION_AMBIGUOUS: --select 只能用于单个 case/site".into());
+    }
+    let path = selection
+        .ok_or("SELECTION_RECORD_REQUIRED: --select 需要 --selection <record.json>")?;
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("read {}: {e}", path.display()))?;
+    let record: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| format!("SELECTION_RECORD_INVALID: {}: {e}", path.display()))?;
+    let candidate = record
+        .get("candidate")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| format!("SELECTION_RECORD_INVALID: {} 缺少 candidate", path.display()))?
+        as usize;
+    if candidate != index {
+        return Err(format!(
+            "SELECTION_MISMATCH: 记录选的是 #{candidate}，--select 是 #{index}"
+        ));
+    }
+    if record.get("reviewed").and_then(|v| v.as_bool()) != Some(true) {
+        return Err("SELECTION_NOT_REVIEWED: reviewed 不为 true，禁止正式交付".into());
+    }
+    let verification = record
+        .get("verification")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if !matches!(verification, "passed" | "pass" | "ok") {
+        return Err(format!(
+            "SELECTION_NOT_REVIEWED: verification = {verification:?}，需为 passed"
+        ));
+    }
+    let feasible = matches!(
+        &sheets[0].5,
+        palpa_plan::Outcome::Feasible(candidates) if index >= 1 && index <= candidates.len()
+    );
+    if !feasible {
+        return Err(format!("CANDIDATE_NOT_FOUND: #{index}（该 case 没有这个可行候选）"));
+    }
+    let id = record
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .or_else(|| {
+            record
+                .get("job_id")
+                .and_then(|v| v.as_str())
+                .map(|job| format!("{job}#{index}"))
+        })
+        .unwrap_or_else(|| format!("candidate#{index}"));
+    Ok(SheetStamp::confirmed(id))
+}
+
 fn with_case_suffix(path: &std::path::Path, case: &str) -> PathBuf {
     let stem = path
         .file_stem()

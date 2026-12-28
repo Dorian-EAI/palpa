@@ -437,6 +437,8 @@ pub enum PlaceJob {
         start: Option<(f64, f64)>,
     },
     Symbol(crate::symbols::SymPlace),
+    /// Click-placed 2D generator (剖面局部构件 / 场地布置 / 曲线文字).
+    Tool2d(crate::tools2d::ToolPlace),
 }
 
 impl PlaceJob {
@@ -447,6 +449,7 @@ impl PlaceJob {
             PlaceJob::Column { .. } => "柱",
             PlaceJob::Stair { .. } => "楼梯",
             PlaceJob::Symbol(sp) => sp.kind.title(),
+            PlaceJob::Tool2d(tp) => tp.spec.title,
         }
     }
 
@@ -480,6 +483,7 @@ impl PlaceJob {
                 s.0, s.1
             ),
             PlaceJob::Symbol(sp) => sp.prompt_text(),
+            PlaceJob::Tool2d(tp) => tp.prompt_text(),
         }
     }
 
@@ -515,6 +519,7 @@ impl PlaceJob {
             }
             PlaceJob::Stair { .. } => (Vec::new(), Vec::new()),
             PlaceJob::Symbol(sp) => sp.preview(cursor),
+            PlaceJob::Tool2d(tp) => tp.preview(cursor),
         }
     }
 
@@ -533,6 +538,9 @@ impl PlaceJob {
         let handle = format!("NEW-{:03}", *seq);
         if let PlaceJob::Symbol(sp) = self {
             return sp.click(world, drawing, cad_doc);
+        }
+        if let PlaceJob::Tool2d(tp) = self {
+            return tp.click(world, drawing, cad_doc);
         }
         if let PlaceJob::Opening { p } = self {
             if p.count > 1 {
@@ -653,7 +661,7 @@ impl PlaceJob {
                     edit: crate::tianz::EditState { applied_angle_deg: p.angle, ..Default::default() },
                 }
             }
-            PlaceJob::Symbol(_) => unreachable!("handled at click() entry"),
+            PlaceJob::Symbol(_) | PlaceJob::Tool2d(_) => unreachable!("handled at click() entry"),
             PlaceJob::Stair { p, start } => {
                 if p.first <= 0 || p.second < 0 || p.tread <= 0.0 || p.flight <= 0.0 {
                     return PlaceStep::Rejected("楼梯步数/踏步宽/梯段宽参数非法".into());
