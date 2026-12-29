@@ -244,6 +244,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: DraftCmd,
     },
+    /// Stable identities across scene versions: ledger init / map (JSON only,
+    /// no SQLite or .palpa container yet)
+    Lineage {
+        #[command(subcommand)]
+        cmd: LineageCmd,
+    },
     /// Apply one confirmed edit to a NEW DWG (source untouched): journaled,
     /// idempotent by operation id, reopened and verified before commit
     Edit {
@@ -317,6 +323,26 @@ enum Cmd {
         /// Only this layout variant (default: the one that verifies)
         #[arg(long)]
         variant: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum LineageCmd {
+    /// Create a first-generation ledger from a scene JSON (`scene.json` or `cad_scene view=full`)
+    Init {
+        scene: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Map a new scene onto an existing ledger; writes the new ledger and prints the report
+    Map {
+        ledger: PathBuf,
+        scene: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        /// Also write the mapping report to this file
+        #[arg(long)]
+        report: Option<PathBuf>,
     },
 }
 
@@ -1814,6 +1840,59 @@ fn run() -> Result<(), String> {
             );
             return Ok(());
         }
+        Cmd::Lineage { cmd } => match cmd {
+            LineageCmd::Init { scene, out } => {
+                let text = std::fs::read_to_string(&scene).map_err(|e| format!("{}: {e}", scene.display()))?;
+                let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+                let ledger = palpa_plan::lineage::init(&v)?;
+                if let Some(parent) = out.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                    }
+                }
+                std::fs::write(&out, serde_json::to_vec_pretty(&ledger).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+                println!(
+                    "lineage init {}: {} walls, {} openings, {} rooms -> {}",
+                    scene.display(),
+                    ledger["walls"].as_array().map(|a| a.len()).unwrap_or(0),
+                    ledger["openings"].as_array().map(|a| a.len()).unwrap_or(0),
+                    ledger["rooms"].as_array().map(|a| a.len()).unwrap_or(0),
+                    out.display()
+                );
+                return Ok(());
+            }
+            LineageCmd::Map { ledger, scene, out, report } => {
+                let ltext = std::fs::read_to_string(&ledger).map_err(|e| format!("{}: {e}", ledger.display()))?;
+                let lv: serde_json::Value = serde_json::from_str(&ltext).map_err(|e| e.to_string())?;
+                let stext = std::fs::read_to_string(&scene).map_err(|e| format!("{}: {e}", scene.display()))?;
+                let sv: serde_json::Value = serde_json::from_str(&stext).map_err(|e| e.to_string())?;
+                let (new_ledger, rep) = palpa_plan::lineage::map(&lv, &sv)?;
+                if let Some(parent) = out.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                    }
+                }
+                std::fs::write(&out, serde_json::to_vec_pretty(&new_ledger).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+                let rep_text = serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())?;
+                if let Some(path) = report {
+                    std::fs::write(&path, &rep_text).map_err(|e| e.to_string())?;
+                    let c = &rep["counts"];
+                    println!(
+                        "lineage map generation {} -> {} (report {})\n  walls unchanged {} changed {} added {} retired {}\n  rooms unchanged {} reshaped {} split {} merged {} ambiguous {} added {} retired {}\n  confirmations carried {} dropped {} · needs_review {}",
+                        rep["generation"], out.display(), path.display(),
+                        c["walls_unchanged"], c["walls_changed"], c["walls_added"], c["walls_retired"],
+                        c["rooms_unchanged"], c["rooms_reshaped"], c["rooms_split"], c["rooms_merged"],
+                        c["rooms_ambiguous"], c["rooms_added"], c["rooms_retired"],
+                        c["confirmations_carried"], c["confirmations_dropped"], c["needs_review"]
+                    );
+                } else {
+                    println!("{rep_text}");
+                }
+                return Ok(());
+            }
+        },
         Cmd::Edit { cmd } => match cmd {
             EditCmd::Wall {
                 dwg,

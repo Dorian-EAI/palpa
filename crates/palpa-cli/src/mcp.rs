@@ -211,10 +211,15 @@ fn tools() -> Value {
                 "dry_run":{"type":"boolean"},"changed_openings":{"type":"array"},
                 "added_rooms":{"type":"array"},"removed_rooms":{"type":"array"}
             }},
-            "description": "Read fresh DWG topology (2 mm tolerance). Query walls for IDs and revision, then resize a wall symmetrically in memory to preview room and opening changes. No write or compliance check.",
+            "description": "Read fresh DWG topology (2 mm tolerance). Views: summary, walls, rooms, openings, issues, skipped, full; object (needs id: wall/opening/room + resolved refs in the same revision); within (needs bbox [x0,y0,x1,y1] or near {x,y,radius_mm}). Query walls for IDs and revision, then resize a wall symmetrically in memory to preview room and opening changes. No write or compliance check.",
             "inputSchema": {"type":"object","required":["path"],"additionalProperties":false,"properties":{
                 "path":doc_id,
-                "view":{"type":"string","enum":["summary","walls","rooms","openings","issues","skipped","full"]},
+                "view":{"type":"string","enum":["summary","walls","rooms","openings","issues","skipped","full","object","within"]},
+                "id":{"type":"string","description":"Scene object id for view=object (wall-/opening-/room-...)"},
+                "bbox":{"type":"array","items":{"type":"number"},"minItems":4,"maxItems":4,"description":"Model-space range [x0,y0,x1,y1] in mm for view=within"},
+                "near":{"type":"object","additionalProperties":false,"required":["x","y","radius_mm"],"properties":{
+                    "x":{"type":"number"},"y":{"type":"number"},"radius_mm":{"type":"number","exclusiveMinimum":0}
+                },"description":"Model-space circle for view=within"},
                 "resize":{"type":"object","additionalProperties":false,"required":["base_revision","wall_id","thickness_mm"],"properties":{
                     "base_revision":{"type":"string"},"wall_id":{"type":"string"},
                     "thickness_mm":{"type":"number","exclusiveMinimum":0,"maximum":10000}

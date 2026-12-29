@@ -445,3 +445,14 @@ python3 tools/arx/winres.py strings out/arx/sys24x64/tch_kerncmd.arx --json out/
 - **面线移动安全规则**：`LINE` 仅当两个端点都在本墙跨度内（`t ∈ [-250, l+250]`）才移动，跨墙共享线整条不动；`LwPolyline`（房间闭合轮廓）移动该偏移上的整条共线顶点串——修复旧逻辑只移窗口内顶点、把矩形轮廓拉成斜线的问题（真实样图 `0xFF9E5` 南面 = 矩形 `0x10A9CA`）。
 - `live.rs` 的 `measure_wall_faces`/`move_wall_face_lines`/`transform_drawing_entities` 改为 `palpa_edit::wall` 的薄封装（`TchObject` 的 `measured_faces`/`wall.faces`/`base_faces_moved` 仍由 GUI 维护）。
 - 验证：`cargo test --workspace` **218 passed / 0 failed / 0 warnings**；`PALPA_GUI_DEMO=undo_check` → `PASS`（共享操作 → 撤销 → 磁盘重读还原 → 重做）；`PALPA_GUI_DEMO=close_check` → `PASS`。事务与复核细节见 [SCENE-EDIT-ROUND1](SCENE-EDIT-ROUND1.md)。
+
+### 十五版（2026-12-29）：场景复核页签 — 墙厚预演叠图与问题定位（P1）
+
+对应 [SCENE-HANDOFF](SCENE-HANDOFF.md) §5 P1「Agent 与 GUI 负责人」，完整记录见 [SCENE-EDIT-ROUND2](SCENE-EDIT-ROUND2.md)。
+
+- 左栏新增第三个页签「场景复核」（`left_tab = 2`，`scene_tab_ui`）。输入：当前页签源图、墙句柄（手输或「取选中墙」）、目标墙厚（0 = 当前厚度 + 100；居中加厚 `left = right = 厚度/2`）。
+- 「预演墙厚」：`palpa_edit::scene_input::scene_from_path` 重新读取源图场景 → `palpa_plan::scene::preview` → 重建 after 场景 → `classify_rooms`，与 MCP `cad_scene` 的 `revision` / `after.revision` 同一口径。
+- 叠图：活动画布新增 `PALPA_PREVIEW_OLD`（红，旧边界）/ `PALPA_PREVIEW_NEW`（蓝，新边界）/ `PALPA_PREVIEW_PENDING`（橙，待确认）/ `PALPA_PREVIEW_WALL`（橙，加厚后墙脚）四条图层的线段，只进 `Drawing`、不进 `cad_doc`、不推 undo、不写 DWG；预演后自动框到变化区域。
+- 列表与定位：摘要行（不变/旧边界/新边界/待确认/异常/rev 前 8 位）；旧/新边界行（房号、面积、分类、匹配 IoU）+ 场景问题列表（前 60 条），每行「定位」把视图框到该 bbox（`pending_view`）。「清除叠图」删除全部预览图元并清空结果。
+- 生命周期：`SceneReviewState` 进 `DocStash` 随页签保存/恢复；保存 DWG、导出 DXF、关闭保存、任何构件编辑前先 `clear_scene_preview_overlay()`，叠图不会进入 DWG/DXF，也不会被「仅画布图元」披露误计。
+- 演示钩子：`PALPA_GUI_DEMO=scene_check` → `SCENE-CHECK preview_ok=true removed=5 added=5 pending=0 overlay_entities=160 in_drawing=160 issues=101 cleared=true rev=fa7a3379 after=aa871a68 -> PASS`；`scene_show` 保留叠图。`undo_check`、`close_check` 仍 PASS。测试 **225 passed / 0 failed / 0 warnings**。

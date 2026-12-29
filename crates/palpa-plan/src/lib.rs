@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 pub mod bench;
 pub mod corridor;
 pub mod diff;
+pub mod lineage;
 pub mod sheet;
 pub mod site;
 pub mod space;

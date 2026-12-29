@@ -4,15 +4,16 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-fn digest(bytes: &[u8]) -> String {
+pub(crate) fn digest(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
 }
 
-// Ignore polygon start vertex and winding. Never use area rank as identity.
-fn room_id(source: &str, poly: &[(f64, f64)]) -> String {
+/// Boundary digest of a room polygon: ignores start vertex, winding and a
+/// repeated closing point; exact float bits, so any geometric change changes it.
+pub fn room_digest(poly: &[(f64, f64)]) -> String {
     let mut pts: Vec<_> = poly
         .iter()
         .map(|&(x, y)| (x.to_bits(), y.to_bits()))
@@ -31,10 +32,12 @@ fn room_id(source: &str, poly: &[(f64, f64)]) -> String {
         })
         .min()
         .unwrap_or_default();
-    format!(
-        "room-{source}-{}",
-        digest(&serde_json::to_vec(&ring).unwrap())
-    )
+    digest(&serde_json::to_vec(&ring).unwrap())
+}
+
+// Ignore polygon start vertex and winding. Never use area rank as identity.
+fn room_id(source: &str, poly: &[(f64, f64)]) -> String {
+    format!("room-{source}-{}", room_digest(poly))
 }
 
 pub fn build(
@@ -189,6 +192,14 @@ pub fn preview(
             k @ ("walls" | "rooms" | "openings" | "issues" | "skipped") => {
                 Ok(json!({"revision":before["revision"],"items":before[k]}))
             }
+            "object" => {
+                let id = args
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .ok_or("MISSING_ID: view=object needs `id`")?;
+                query_object(&before, id)
+            }
+            "within" => query_within(&before, args),
             _ => Err("INVALID_VIEW".into()),
         };
     }
@@ -265,14 +276,14 @@ pub fn preview(
 
 /// A room boundary pair from the before/after scenes counts as the same room
 /// reshaped only when the two polygons overlap at least this share of each.
-const MATCH_SHARE: f64 = 0.15;
+pub(crate) const MATCH_SHARE: f64 = 0.15;
 /// Below this IoU a 1:1 boundary change is still reported but flagged.
-const CONFIDENT_IOU: f64 = 0.8;
+pub(crate) const CONFIDENT_IOU: f64 = 0.8;
 /// Rooms whose nearest boundary point is farther than this from the wall axis
 /// are "distant": a resize must not touch them at all.
 pub const DISTANT_WALL_MM: f64 = 1500.0;
 
-fn poly_of(room: &Value) -> Vec<(f64, f64)> {
+pub(crate) fn poly_of(room: &Value) -> Vec<(f64, f64)> {
     room["polygon"]
         .as_array()
         .map(|a| {
@@ -283,7 +294,7 @@ fn poly_of(room: &Value) -> Vec<(f64, f64)> {
         .unwrap_or_default()
 }
 
-fn poly_area(p: &[(f64, f64)]) -> f64 {
+pub(crate) fn poly_area(p: &[(f64, f64)]) -> f64 {
     let n = p.len();
     if n < 3 {
         return 0.0;
@@ -297,7 +308,7 @@ fn poly_area(p: &[(f64, f64)]) -> f64 {
     s.abs() / 2.0
 }
 
-fn poly_bbox(p: &[(f64, f64)]) -> (f64, f64, f64, f64) {
+pub(crate) fn poly_bbox(p: &[(f64, f64)]) -> (f64, f64, f64, f64) {
     let mut b = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
     for &(x, y) in p {
         b.0 = b.0.min(x);
@@ -308,7 +319,7 @@ fn poly_bbox(p: &[(f64, f64)]) -> (f64, f64, f64, f64) {
     b
 }
 
-fn point_in_poly(x: f64, y: f64, p: &[(f64, f64)]) -> bool {
+pub(crate) fn point_in_poly(x: f64, y: f64, p: &[(f64, f64)]) -> bool {
     let n = p.len();
     let mut inside = false;
     let mut j = n - 1;
@@ -324,7 +335,7 @@ fn point_in_poly(x: f64, y: f64, p: &[(f64, f64)]) -> bool {
 }
 
 /// Deterministic grid estimate of the intersection area of two polygons.
-fn overlap_area(a: &[(f64, f64)], b: &[(f64, f64)]) -> f64 {
+pub(crate) fn overlap_area(a: &[(f64, f64)], b: &[(f64, f64)]) -> f64 {
     let (ax0, ay0, ax1, ay1) = poly_bbox(a);
     let (bx0, by0, bx1, by1) = poly_bbox(b);
     let (x0, y0, x1, y1) = (ax0.max(bx0), ay0.max(by0), ax1.min(bx1), ay1.min(by1));
@@ -347,7 +358,7 @@ fn overlap_area(a: &[(f64, f64)], b: &[(f64, f64)]) -> f64 {
     n as f64 * ((x1 - x0) / nx as f64) * ((y1 - y0) / ny as f64)
 }
 
-fn dist_point_seg(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+pub(crate) fn dist_point_seg(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let l2 = dx * dx + dy * dy;
     if l2 <= 0.0 {
@@ -578,6 +589,287 @@ pub fn classify_rooms(before: &Value, after: &Value, wall_id: &str) -> Result<Va
     }))
 }
 
+// ── Object / range queries (same revision, same ids as the scene) ─────────
+
+fn seg_seg_dist(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> f64 {
+    let cross = |o: (f64, f64), p: (f64, f64), q: (f64, f64)| -> f64 {
+        (p.0 - o.0) * (q.1 - o.1) - (p.1 - o.1) * (q.0 - o.0)
+    };
+    let d1 = cross(a, b, c);
+    let d2 = cross(a, b, d);
+    let d3 = cross(c, d, a);
+    let d4 = cross(c, d, b);
+    if ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
+        && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
+    {
+        return 0.0;
+    }
+    dist_point_seg(a, c, d)
+        .min(dist_point_seg(b, c, d))
+        .min(dist_point_seg(c, a, b))
+        .min(dist_point_seg(d, a, b))
+}
+
+fn seg_box_hit(a: (f64, f64), b: (f64, f64), x0: f64, y0: f64, x1: f64, y1: f64) -> bool {
+    let inside = |p: (f64, f64)| p.0 >= x0 && p.0 <= x1 && p.1 >= y0 && p.1 <= y1;
+    if inside(a) || inside(b) {
+        return true;
+    }
+    let c = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+    (0..4).any(|i| seg_seg_dist(a, b, c[i], c[(i + 1) % 4]) == 0.0)
+}
+
+fn poly_box_hit(poly: &[(f64, f64)], x0: f64, y0: f64, x1: f64, y1: f64) -> bool {
+    let (px0, py0, px1, py1) = poly_bbox(poly);
+    if px1 < x0 || x1 < px0 || py1 < y0 || y1 < py0 {
+        return false;
+    }
+    if poly.iter().any(|&(x, y)| x >= x0 && x <= x1 && y >= y0 && y <= y1) {
+        return true;
+    }
+    if point_in_poly((x0 + x1) / 2.0, (y0 + y1) / 2.0, poly)
+        || [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+            .iter()
+            .any(|&(x, y)| point_in_poly(x, y, poly))
+    {
+        return true;
+    }
+    let n = poly.len();
+    (0..n).any(|i| seg_box_hit(poly[i], poly[(i + 1) % n], x0, y0, x1, y1))
+}
+
+fn dist_point_poly_edges(p: (f64, f64), poly: &[(f64, f64)]) -> f64 {
+    let n = poly.len();
+    (0..n)
+        .map(|i| dist_point_seg(p, poly[i], poly[(i + 1) % n]))
+        .fold(f64::INFINITY, f64::min)
+}
+
+fn wall_footprint(w: &Value) -> Option<Vec<(f64, f64)>> {
+    let ax = w["axis"].as_array()?;
+    let a = (ax.first()?[0].as_f64()?, ax.first()?[1].as_f64()?);
+    let b = (ax.get(1)?[0].as_f64()?, ax.get(1)?[1].as_f64()?);
+    let left = w["left_mm"].as_f64()?;
+    let right = w["right_mm"].as_f64()?;
+    let len = (b.0 - a.0).hypot(b.1 - a.1);
+    if len <= 0.0 {
+        return None;
+    }
+    let (nx, ny) = (-(b.1 - a.1) / len, (b.0 - a.0) / len);
+    Some(vec![
+        (a.0 + nx * left, a.1 + ny * left),
+        (b.0 + nx * left, b.1 + ny * left),
+        (b.0 - nx * right, b.1 - ny * right),
+        (a.0 - nx * right, a.1 - ny * right),
+    ])
+}
+
+fn find_by_id<'a>(list: &'a Value, id: &str) -> Option<&'a Value> {
+    list.as_array()?.iter().find(|v| v["id"].as_str() == Some(id))
+}
+
+/// Object query: one wall / opening / room by scene id, plus its references.
+/// Ids are the scene ids of the same `revision`; every reference is resolved
+/// against that same scene (never a different version).
+pub fn query_object(scene: &Value, id: &str) -> Result<Value, String> {
+    let walls = &scene["walls"];
+    let openings = &scene["openings"];
+    let rooms = &scene["rooms"];
+    let rev = scene["revision"].clone();
+    if let Some(w) = find_by_id(walls, id) {
+        let hosted: Vec<&Value> = openings
+            .as_array()
+            .map(|a| a.iter().filter(|o| o["host_wall_id"].as_str() == Some(id)).collect())
+            .unwrap_or_default();
+        let mut room_ids: Vec<Value> = Vec::new();
+        for o in &hosted {
+            if let Some(list) = o["room_ids"].as_array() {
+                for r in list {
+                    if !room_ids.contains(r) {
+                        room_ids.push(r.clone());
+                    }
+                }
+            }
+        }
+        let room_objs: Vec<Value> = room_ids
+            .iter()
+            .filter_map(|rid| find_by_id(rooms, rid.as_str()?).cloned())
+            .collect();
+        return Ok(json!({
+            "revision": rev,
+            "kind": "wall",
+            "object": w,
+            "refs": {
+                "footprint": wall_footprint(w),
+                "openings": hosted,
+                "rooms": room_objs,
+            }
+        }));
+    }
+    if let Some(o) = find_by_id(openings, id) {
+        let host = o["host_wall_id"].as_str().and_then(|h| find_by_id(walls, h));
+        let resolve = |v: &Value| v.as_str().and_then(|rid| find_by_id(rooms, rid).cloned());
+        let mut room_objs = Vec::new();
+        if let Some(list) = o["room_ids"].as_array() {
+            for r in list {
+                if let Some(obj) = resolve(r) {
+                    if !room_objs.contains(&obj) {
+                        room_objs.push(obj);
+                    }
+                }
+            }
+        }
+        return Ok(json!({
+            "revision": rev,
+            "kind": "opening",
+            "object": o,
+            "refs": {
+                "host_wall": host,
+                "left_room": resolve(&o["left_room_id"]),
+                "right_room": resolve(&o["right_room_id"]),
+                "rooms": room_objs,
+            }
+        }));
+    }
+    if let Some(r) = find_by_id(rooms, id) {
+        let poly = poly_of(r);
+        let (x0, y0, x1, y1) = poly_bbox(&poly);
+        let touching: Vec<&Value> = walls
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter(|w| {
+                        let ax = &w["axis"];
+                        let (Some(a0), Some(a1)) = (
+                            ax[0][0].as_f64().zip(ax[0][1].as_f64()),
+                            ax[1][0].as_f64().zip(ax[1][1].as_f64()),
+                        ) else {
+                            return false;
+                        };
+                        let (a0, a1) = ((a0.0, a0.1), (a1.0, a1.1));
+                        let half = w["left_mm"].as_f64().unwrap_or(0.0).abs().max(w["right_mm"].as_f64().unwrap_or(0.0).abs());
+                        // cheap reject by expanded bbox
+                        let (wx0, wy0, wx1, wy1) = (a0.0.min(a1.0) - half, a0.1.min(a1.1) - half, a0.0.max(a1.0) + half, a0.1.max(a1.1) + half);
+                        if wx1 < x0 - 60.0 || x1 + 60.0 < wx0 || wy1 < y0 - 60.0 || y1 + 60.0 < wy0 {
+                            return false;
+                        }
+                        let n = poly.len();
+                        (0..n).any(|i| seg_seg_dist(a0, a1, poly[i], poly[(i + 1) % n]) <= half + 30.0)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let linked: Vec<&Value> = openings
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter(|o| o["room_ids"].as_array().is_some_and(|l| l.iter().any(|v| v.as_str() == Some(id))))
+                    .collect()
+            })
+            .unwrap_or_default();
+        return Ok(json!({
+            "revision": rev,
+            "kind": "room",
+            "object": r,
+            "refs": {
+                "openings": linked,
+                "walls": touching,
+                "walls_note": "walls whose axis passes within max(left,right)+30 mm of the room boundary",
+            }
+        }));
+    }
+    Err(format!("UNKNOWN_OBJECT: {id}"))
+}
+
+/// Range query: objects intersecting a model-space bbox `[x0,y0,x1,y1]` or a
+/// circle `near: {x, y, radius_mm}`. Every item is the same object (same id)
+/// the full scene carries for this revision.
+pub fn query_within(scene: &Value, args: &Value) -> Result<Value, String> {
+    let rev = scene["revision"].clone();
+    let (x0, y0, x1, y1, near) = if let Some(b) = args.get("bbox") {
+        let a = b.as_array().filter(|a| a.len() == 4).ok_or("INVALID_BBOX: expected [x0,y0,x1,y1]")?;
+        let v: Vec<f64> = a.iter().filter_map(Value::as_f64).collect();
+        if v.len() != 4 || v.iter().any(|x| !x.is_finite()) {
+            return Err("INVALID_BBOX: expected four finite numbers".into());
+        }
+        if v[2] <= v[0] || v[3] <= v[1] {
+            return Err("INVALID_BBOX: need x1 > x0 and y1 > y0".into());
+        }
+        (v[0], v[1], v[2], v[3], None)
+    } else if let Some(n) = args.get("near") {
+        let x = n["x"].as_f64().filter(|v| v.is_finite()).ok_or("INVALID_NEAR: x")?;
+        let y = n["y"].as_f64().filter(|v| v.is_finite()).ok_or("INVALID_NEAR: y")?;
+        let r = n["radius_mm"].as_f64().filter(|v| v.is_finite() && *v > 0.0).ok_or("INVALID_NEAR: radius_mm")?;
+        (x - r, y - r, x + r, y + r, Some((x, y, r)))
+    } else {
+        return Err("MISSING_RANGE: provide `bbox` [x0,y0,x1,y1] or `near` {x,y,radius_mm}".into());
+    };
+    let walls: Vec<&Value> = scene["walls"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|w| {
+                    let ax = &w["axis"];
+                    let (Some(a0), Some(a1)) = (
+                        ax[0][0].as_f64().zip(ax[0][1].as_f64()),
+                        ax[1][0].as_f64().zip(ax[1][1].as_f64()),
+                    ) else {
+                        return false;
+                    };
+                    let (a0, a1) = ((a0.0, a0.1), (a1.0, a1.1));
+                    let half = w["left_mm"].as_f64().unwrap_or(0.0).abs().max(w["right_mm"].as_f64().unwrap_or(0.0).abs());
+                    match near {
+                        Some((cx, cy, r)) => dist_point_seg((cx, cy), a0, a1) <= r + half,
+                        None => wall_footprint(w).map(|p| poly_box_hit(&p, x0, y0, x1, y1)).unwrap_or(false),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let openings: Vec<&Value> = scene["openings"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|o| {
+                    let (Some(cx), Some(cy)) = (o["center"][0].as_f64(), o["center"][1].as_f64()) else {
+                        return false;
+                    };
+                    match near {
+                        Some((x, y, r)) => (cx - x).hypot(cy - y) <= r,
+                        None => cx >= x0 && cx <= x1 && cy >= y0 && cy <= y1,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let rooms: Vec<&Value> = scene["rooms"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|r| {
+                    let poly = poly_of(r);
+                    match near {
+                        Some((x, y, rad)) => {
+                            point_in_poly(x, y, &poly) || dist_point_poly_edges((x, y), &poly) <= rad
+                        }
+                        None => poly_box_hit(&poly, x0, y0, x1, y1),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut query = json!({"bbox": [x0, y0, x1, y1]});
+    if let Some((x, y, r)) = near {
+        query["near"] = json!({"x": x, "y": y, "radius_mm": r});
+    }
+    Ok(json!({
+        "revision": rev,
+        "query": query,
+        "counts": {"walls": walls.len(), "openings": openings.len(), "rooms": rooms.len()},
+        "items": {"walls": walls, "openings": openings, "rooms": rooms},
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -591,6 +883,82 @@ mod tests {
         assert_ne!(id, room_id("b", &[a, b, c]));
         assert_ne!(id, room_id("a", &[a, b, (2., 2.)]));
     }
+    fn query_scene() -> Value {
+        json!({
+            "schema":"palpa.scene/1","revision":"rev-q","source_sha256":"s",
+            "walls":[
+                {"id":"wall-s-0x1","handle":"0x1","axis":[[0,0],[4000,0]],"left_mm":100.0,"right_mm":100.0},
+                {"id":"wall-s-0x2","handle":"0x2","axis":[[0,0],[0,3000]],"left_mm":100.0,"right_mm":100.0},
+                {"id":"wall-s-0x3","handle":"0x3","axis":[[9000,0],[9000,3000]],"left_mm":100.0,"right_mm":100.0}
+            ],
+            "openings":[
+                {"id":"opening-s-0xD","handle":"0xD","kind":"door","center":[2000,0],"width_mm":900.0,
+                 "rotation_rad":0.0,"host_wall_id":"wall-s-0x1","host_assigned":false,
+                 "room_ids":["room-s-A"],"left_room_id":"room-s-A","right_room_id":null}
+            ],
+            "rooms":[
+                {"id":"room-s-A","space_ref":"room#1","polygon":[[0,0],[4000,0],[4000,3000],[0,3000]],"area_m2":12.0},
+                {"id":"room-s-B","space_ref":"room#2","polygon":[[9000,0],[11000,0],[11000,3000],[9000,3000]],"area_m2":6.0}
+            ]
+        })
+    }
+
+    #[test]
+    fn object_query_resolves_references_in_the_same_revision() {
+        let sc = query_scene();
+        let w = query_object(&sc, "wall-s-0x1").unwrap();
+        assert_eq!(w["revision"], "rev-q");
+        assert_eq!(w["kind"], "wall");
+        assert_eq!(w["refs"]["openings"].as_array().unwrap().len(), 1);
+        assert_eq!(w["refs"]["openings"][0]["id"], "opening-s-0xD");
+        assert_eq!(w["refs"]["rooms"][0]["id"], "room-s-A");
+        assert_eq!(w["refs"]["footprint"].as_array().unwrap().len(), 4);
+        // the other wall has no openings
+        let w2 = query_object(&sc, "wall-s-0x3").unwrap();
+        assert!(w2["refs"]["openings"].as_array().unwrap().is_empty());
+        let o = query_object(&sc, "opening-s-0xD").unwrap();
+        assert_eq!(o["kind"], "opening");
+        assert_eq!(o["refs"]["host_wall"]["id"], "wall-s-0x1");
+        assert_eq!(o["refs"]["left_room"]["id"], "room-s-A");
+        assert!(o["refs"]["right_room"].is_null());
+        let r = query_object(&sc, "room-s-A").unwrap();
+        assert_eq!(r["kind"], "room");
+        assert_eq!(r["refs"]["openings"][0]["id"], "opening-s-0xD");
+        let wall_ids: Vec<&str> = r["refs"]["walls"].as_array().unwrap().iter().filter_map(|w| w["id"].as_str()).collect();
+        assert!(wall_ids.contains(&"wall-s-0x1"), "south wall touches the room: {wall_ids:?}");
+        assert!(!wall_ids.contains(&"wall-s-0x3"), "far wall must not touch the room: {wall_ids:?}");
+        let err = query_object(&sc, "wall-s-nope").unwrap_err();
+        assert!(err.contains("UNKNOWN_OBJECT"), "{err}");
+    }
+
+    #[test]
+    fn range_query_matches_bbox_and_near_with_same_ids() {
+        let sc = query_scene();
+        let q = query_within(&sc, &json!({"bbox": [-500, -500, 4500, 3500]})).unwrap();
+        assert_eq!(q["revision"], "rev-q");
+        let ids = |k: &str| -> Vec<String> {
+            q["items"][k].as_array().unwrap().iter().filter_map(|v| v["id"].as_str().map(str::to_string)).collect()
+        };
+        assert_eq!(ids("walls"), vec!["wall-s-0x1", "wall-s-0x2"]);
+        assert_eq!(ids("openings"), vec!["opening-s-0xD"]);
+        assert_eq!(ids("rooms"), vec!["room-s-A"]);
+        assert_eq!(q["counts"]["rooms"], 1);
+        // near the door at (2000,0) radius 100 → opening + wall + room
+        let n = query_within(&sc, &json!({"near": {"x": 2000.0, "y": 0.0, "radius_mm": 100.0}})).unwrap();
+        let nids = |k: &str| -> Vec<String> {
+            n["items"][k].as_array().unwrap().iter().filter_map(|v| v["id"].as_str().map(str::to_string)).collect()
+        };
+        assert!(nids("openings").contains(&"opening-s-0xD".to_string()));
+        assert!(nids("walls").contains(&"wall-s-0x1".to_string()));
+        assert!(nids("rooms").contains(&"room-s-A".to_string()));
+        assert!(!nids("rooms").contains(&"room-s-B".to_string()));
+        // the far wall at x=9000 is outside both ranges
+        assert!(!ids("walls").contains(&"wall-s-0x3".to_string()));
+        assert!(query_within(&sc, &json!({})).unwrap_err().contains("MISSING_RANGE"));
+        assert!(query_within(&sc, &json!({"bbox": [10, 0, 0, 10]})).unwrap_err().contains("INVALID_BBOX"));
+        assert!(query_within(&sc, &json!({"near": {"x": 0, "y": 0, "radius_mm": 0}})).unwrap_err().contains("INVALID_NEAR"));
+    }
+
     #[test]
     fn classify_groups_split_merge_and_flags_distant_changes() {
         let wall = json!({"id":"wall-s-0x1","handle":"0x1","axis":[[0,0],[4000,0]],"left_mm":100.0,"right_mm":100.0});

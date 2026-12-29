@@ -171,6 +171,22 @@ enum DocKind {
 }
 
 /// Snapshot of everything that belongs to one tab while another tab is active.
+/// Per-tab scene review (P1): wall-thickness preview overlay drawn on the
+/// canvas (PALPA_PREVIEW* layers, never written to DWG) plus the changed
+/// rooms and scene issues for localization.
+#[derive(Clone, Default)]
+struct SceneReviewState {
+    wall_handle: String,
+    /// 0 = current thickness + 100 mm.
+    thickness_mm: f64,
+    preview: Option<serde_json::Value>,
+    classification: Option<serde_json::Value>,
+    revision: String,
+    issues: Vec<serde_json::Value>,
+    overlay_handles: Vec<u64>,
+    status: String,
+}
+
 struct DocStash {
     kind: DocKind,
     objects: Vec<tianz::TchObject>,
@@ -185,6 +201,7 @@ struct DocStash {
     native_qe: NativeQeState,
     undo_native: Vec<JournalSlot>,
     redo_native: Vec<JournalSlot>,
+    scene_review: SceneReviewState,
 }
 
 /// Signature of every planning parameter that feeds `palpa_plan::solve`.
@@ -374,6 +391,8 @@ struct PalpaWindow {
     compact_properties: bool,
     /// `PALPA_GUI_LAYOUT_PROBE` already printed.
     layout_probe_done: bool,
+    /// 场景复核页签：墙厚预演叠图与问题定位（按页签保存）。
+    scene_review: SceneReviewState,
 }
 
 #[derive(Clone, Debug)]
@@ -563,6 +582,36 @@ impl eframe::App for PalpaWindow {
     }
 }
 
+/// Closed polygon edges from a scene room polygon (`[[x,y], ...]`).
+fn poly_edges(poly: &serde_json::Value) -> Vec<((f64, f64), (f64, f64))> {
+    let pts: Vec<(f64, f64)> = poly
+        .as_array()
+        .map(|a| a.iter().filter_map(|p| Some((p[0].as_f64()?, p[1].as_f64()?))).collect())
+        .unwrap_or_default();
+    let n = pts.len();
+    if n < 2 {
+        return Vec::new();
+    }
+    (0..n).map(|i| (pts[i], pts[(i + 1) % n])).collect()
+}
+
+/// Wall footprint corners from its axis + left/right face offsets.
+fn wall_footprint_poly(axis: &serde_json::Value, left: f64, right: f64) -> Vec<(f64, f64)> {
+    let (Some(x), Some(y)) = (axis[0][0].as_f64(), axis[0][1].as_f64()) else { return Vec::new() };
+    let (Some(u), Some(v)) = (axis[1][0].as_f64(), axis[1][1].as_f64()) else { return Vec::new() };
+    let len = (u - x).hypot(v - y);
+    if len <= 0.0 {
+        return Vec::new();
+    }
+    let (nx, ny) = (-(v - y) / len, (u - x) / len);
+    vec![
+        (x + nx * left, y + ny * left),
+        (u + nx * left, v + ny * left),
+        (u - nx * right, v - ny * right),
+        (x - nx * right, y - ny * right),
+    ]
+}
+
 impl PalpaWindow {
     /// Optional screenshot/regression hook (`PALPA_GUI_DEMO`):
     /// `apply_wall` | `place_wall` | `plan`. Only runs when explicitly set.
@@ -571,6 +620,78 @@ impl PalpaWindow {
             return;
         };
         match kind.as_str() {
+            "scene_show" => {
+                // Leave the preview overlay on screen for a screenshot.
+                if let Some(i) = self.objects.iter().position(|o| o.handle.eq_ignore_ascii_case("0xFF9E5")) {
+                    self.selected = Some(i);
+                }
+                self.left_tab = 2;
+                self.scene_review.wall_handle = "0xFF9E5".into();
+                self.scene_review.thickness_mm = 300.0;
+                self.run_scene_preview();
+            }
+            "scene_check" => {
+                // P1: wall-thickness preview overlay + issue list through the
+                // same scene/revision ids the MCP serves.
+                if let Some(i) = self.objects.iter().position(|o| o.handle.eq_ignore_ascii_case("0xFF9E5")) {
+                    self.selected = Some(i);
+                }
+                self.left_tab = 2;
+                self.scene_review.wall_handle = "0xFF9E5".into();
+                self.scene_review.thickness_mm = 300.0;
+                self.run_scene_preview();
+                let preview_ok = self.scene_review.preview.is_some() && self.scene_review.classification.is_some();
+                let (removed, added, pending) = match &self.scene_review.classification {
+                    Some(c) => (
+                        c["summary"]["removed_rooms"].as_u64().unwrap_or(0),
+                        c["summary"]["added_rooms"].as_u64().unwrap_or(0),
+                        c["summary"]["pending_confirmation"].as_u64().unwrap_or(0),
+                    ),
+                    None => (0, 0, 0),
+                };
+                let handles = self.scene_review.overlay_handles.clone();
+                let in_drawing = handles
+                    .iter()
+                    .filter(|h| {
+                        self.editor
+                            .session
+                            .state()
+                            .ok()
+                            .and_then(|st| st.doc.space(&palpa_cad::doc::Space::Model).map(|s| s.get(palpa_cad::doc::Handle(**h)).is_some()))
+                            .unwrap_or(false)
+                    })
+                    .count();
+                let base_rev = self.scene_review.revision.clone();
+                let preview_after = self
+                    .scene_review
+                    .preview
+                    .as_ref()
+                    .and_then(|p| p["after"]["revision"].as_str().map(str::to_string))
+                    .unwrap_or_default();
+                let issues = self.scene_review.issues.len();
+                let preview_ok = preview_ok && !base_rev.is_empty() && !preview_after.is_empty();
+                self.clear_scene_preview();
+                let cleared = self.scene_review.overlay_handles.is_empty()
+                    && handles.iter().all(|h| {
+                        self.editor
+                            .session
+                            .state()
+                            .ok()
+                            .and_then(|st| st.doc.space(&palpa_cad::doc::Space::Model).map(|s| s.get(palpa_cad::doc::Handle(*h)).is_none()))
+                            .unwrap_or(false)
+                    });
+                let ok = preview_ok && removed == 5 && added == 5 && pending == 0 && !handles.is_empty() && in_drawing == handles.len() && cleared && issues > 0;
+                let msg = format!(
+                    "SCENE-CHECK preview_ok={preview_ok} removed={removed} added={added} pending={pending} overlay_entities={} in_drawing={in_drawing} issues={issues} cleared={cleared} rev={} after={} -> {}",
+                    handles.len(),
+                    &base_rev[..base_rev.len().min(8)],
+                    &preview_after[..preview_after.len().min(8)],
+                    if ok { "PASS" } else { "FAIL" }
+                );
+                eprintln!("{msg}");
+                self.status = msg.clone();
+                self.push_history(msg);
+            }
             "apply_wall" => {
                 let idx = self
                     .objects
@@ -1514,6 +1635,7 @@ impl PalpaWindow {
             native_qe: std::mem::take(&mut self.native_qe),
             undo_native: std::mem::take(&mut self.undo_native),
             redo_native: std::mem::take(&mut self.redo_native),
+            scene_review: std::mem::take(&mut self.scene_review),
         }
     }
 
@@ -1531,6 +1653,7 @@ impl PalpaWindow {
         self.native_qe = s.native_qe;
         self.undo_native = s.undo_native;
         self.redo_native = s.redo_native;
+        self.scene_review = s.scene_review;
     }
 
     fn empty_doc_fields(&mut self, kind: DocKind) {
@@ -1547,6 +1670,7 @@ impl PalpaWindow {
         self.native_qe = NativeQeState::default();
         self.undo_native.clear();
         self.redo_native.clear();
+        self.scene_review = SceneReviewState::default();
     }
 
     // ── Undo/redo journalling of the native state (P0-C) ───────────────────
@@ -1904,6 +2028,7 @@ impl PalpaWindow {
     /// a path, save with verification, mark the drawing saved and let the
     /// engine's close queue continue.
     fn close_with_save(&mut self, pc: PendingClose) {
+        self.clear_scene_preview_overlay();
         let has_cad = self.cad_doc.is_some();
         let (uncaptured, _) = self.canvas_only_entities();
         let want_ext = if has_cad && uncaptured == 0 { "dwg" } else { "dxf" };
@@ -1926,6 +2051,7 @@ impl PalpaWindow {
     /// The save half of `close_with_save` with an explicit target path (also
     /// used by the `close_check` demo hook without opening the native dialog).
     fn close_with_save_to(&mut self, pc: PendingClose, path: std::path::PathBuf) {
+        self.clear_scene_preview_overlay();
         let has_cad = self.cad_doc.is_some();
         let (uncaptured, _) = self.canvas_only_entities();
         let ext = path
@@ -2087,6 +2213,8 @@ impl PalpaWindow {
         &mut self,
         target: &std::path::Path,
     ) -> Result<(std::path::PathBuf, u64, std::path::PathBuf), String> {
+        // Preview overlay lines are canvas-only; never let them leak into a save.
+        self.clear_scene_preview_overlay();
         let res = match self.cad_doc.as_ref() {
             Some(doc) => {
                 live::save_native_dwg_to(doc, self.source_path.as_deref(), target, &self.change_log)
@@ -2109,6 +2237,7 @@ impl PalpaWindow {
         &mut self,
         target: &std::path::Path,
     ) -> Result<(std::path::PathBuf, u64), String> {
+        self.clear_scene_preview_overlay();
         let res = match self.editor.session.doc() {
             Ok(d) => live::export_drawing_dxf_to(d, target),
             Err(e) => Err(format!("画布文档不可用：{e}")),
@@ -2328,6 +2457,7 @@ impl PalpaWindow {
         let handle = self.objects[i].handle.clone();
         let class = self.objects[i].class.clone();
 
+        self.clear_scene_preview_overlay();
         let mut face_move_note: Option<String> = None;
         let mut wall_patched = false;
         let mut wall_changed_fields: Vec<String> = Vec::new();
@@ -4295,11 +4425,16 @@ impl PalpaWindow {
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.left_tab, 0, "命令面板");
                     ui.selectable_value(&mut self.left_tab, 1, "规划排房");
+                    ui.selectable_value(&mut self.left_tab, 2, "场景复核");
                 });
                 ui.separator();
 
                 if self.left_tab == 1 {
                     self.plan_tab_ui(ui);
+                    return;
+                }
+                if self.left_tab == 2 {
+                    self.scene_tab_ui(ui);
                     return;
                 }
 
@@ -4415,6 +4550,416 @@ impl PalpaWindow {
                 if self.compact { " 220/276" } else { "默认 256/318" }
             );
             self.push_history(self.status.clone());
+        }
+    }
+
+    // ── 场景复核（P1）：墙厚预演叠图 + 问题定位 ─────────────────────────────
+
+    /// Remove the preview overlay entities from the active drawing (canvas
+    /// only, never in `cad_doc`); keeps the review lists.
+    fn clear_scene_preview_overlay(&mut self) {
+        let hs = std::mem::take(&mut self.scene_review.overlay_handles);
+        if hs.is_empty() {
+            return;
+        }
+        if let Ok(st) = self.editor.session.state_mut() {
+            let d = std::sync::Arc::make_mut(&mut st.doc);
+            for h in hs {
+                d.remove_entity(palpa_cad::doc::Handle(h));
+            }
+            st.revision += 1;
+        }
+    }
+
+    fn clear_scene_preview(&mut self) {
+        self.clear_scene_preview_overlay();
+        self.scene_review.preview = None;
+        self.scene_review.classification = None;
+        self.scene_review.issues.clear();
+        self.scene_review.revision.clear();
+        self.scene_review.status = "已清除预演叠图".into();
+    }
+
+    /// Add preview lines on the active drawing on PALPA_PREVIEW* layers (no
+    /// undo entry, not in `cad_doc`). Returns the new entity handles.
+    fn add_preview_segments(&mut self, segs: &[(&'static str, (f64, f64), (f64, f64))]) -> Vec<u64> {
+        let mut out = Vec::new();
+        if segs.is_empty() {
+            return out;
+        }
+        let Ok(st) = self.editor.session.state_mut() else {
+            return out;
+        };
+        let d = std::sync::Arc::make_mut(&mut st.doc);
+        for (layer, a, b) in segs {
+            if (a.0 - b.0).hypot(a.1 - b.1) < 1e-6 {
+                continue;
+            }
+            d.ensure_layer(layer);
+            let (r, g, bl) = match *layer {
+                "PALPA_PREVIEW_OLD" => (0xdcu8, 0x26u8, 0x26u8),
+                "PALPA_PREVIEW_NEW" => (0x25, 0x63, 0xeb),
+                "PALPA_PREVIEW_PENDING" => (0xf5, 0x9e, 0x0b),
+                _ => (0xea, 0x58, 0x0c),
+            };
+            if let Some(l) = d.layer_mut(layer) {
+                l.color = palpa_cad::doc::color::Color::True(palpa_cad::doc::color::Rgb(r, g, bl));
+                l.on = true;
+                l.frozen = false;
+            }
+            let kind = palpa_cad::doc::EntityKind::Line(palpa_cad::doc::Line {
+                a: palpa_cad::geom::Vec3::new(a.0, a.1, 0.0),
+                b: palpa_cad::geom::Vec3::new(b.0, b.1, 0.0),
+            });
+            if let Ok(h) = palpa_cad::add_model_entity(d, layer, kind) {
+                out.push(h.0);
+            }
+        }
+        st.revision += 1;
+        out
+    }
+
+    /// Run the centred wall-thickness preview for the source drawing on disk
+    /// and draw old/new room boundaries + the thickened wall on the canvas.
+    fn run_scene_preview(&mut self) {
+        self.clear_scene_preview_overlay();
+        let Some(path) = self.source_path.clone() else {
+            self.scene_review.status = "当前页签没有源 DWG 路径，无法预演（请切到该图的源页签）".into();
+            return;
+        };
+        let schema_dir = tianz::schema_dir();
+        let reg = match palpa_schema::Registry::load_dir(&schema_dir) {
+            Ok(r) => r,
+            Err(e) => {
+                self.scene_review.status = format!("加载 schema 失败：{e}");
+                return;
+            }
+        };
+        let snap = match palpa_edit::scene_input::scene_from_path(&path, &reg) {
+            Ok(s) => s,
+            Err(e) => {
+                self.scene_review.status = format!("读取源图失败：{e}");
+                return;
+            }
+        };
+        let mut handle = self.scene_review.wall_handle.trim().to_string();
+        if handle.is_empty() {
+            if let Some(o) = self.selected.and_then(|i| self.objects.get(i)).filter(|o| o.wall.is_some()) {
+                handle = o.handle.clone();
+            }
+        }
+        if handle.is_empty() {
+            self.scene_review.status = "请先选中一面墙，或在「墙句柄」里填写（如 0xFF9E5）".into();
+            return;
+        }
+        let wall = snap.scene["walls"]
+            .as_array()
+            .and_then(|a| a.iter().find(|w| w["handle"].as_str().map(|h| h.eq_ignore_ascii_case(&handle)) == Some(true)))
+            .cloned();
+        let Some(wall) = wall else {
+            self.scene_review.status = format!("场景中没有句柄为 {handle} 的墙（确认当前页签是这张图）");
+            return;
+        };
+        let current_t = wall["left_mm"].as_f64().unwrap_or(0.0) + wall["right_mm"].as_f64().unwrap_or(0.0);
+        let t = if self.scene_review.thickness_mm.is_finite() && self.scene_review.thickness_mm > 0.0 {
+            self.scene_review.thickness_mm
+        } else {
+            current_t + 100.0
+        };
+        let base = snap.scene["revision"].as_str().unwrap_or_default().to_string();
+        let wall_id = wall["id"].as_str().unwrap_or_default().to_string();
+        let preview = match palpa_plan::scene::preview(
+            &snap.source_sha256,
+            &snap.space_revision,
+            &snap.input.walls,
+            &snap.input.openings,
+            &snap.input.scene_skips(),
+            &serde_json::json!({"resize": {"base_revision": base, "wall_id": wall_id, "thickness_mm": t}}),
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                self.scene_review.status = format!("预演失败：{e}");
+                return;
+            }
+        };
+        // Expected after scene → classification of room boundary changes.
+        let idx = snap.input.walls.iter().position(|w| w.handle.eq_ignore_ascii_case(&handle));
+        let mut edited = snap.input.walls.clone();
+        if let Some(i) = idx {
+            edited[i].left = t / 2.0;
+            edited[i].right = t / 2.0;
+        }
+        let after = match palpa_edit::scene_input::scene_from_input(
+            &snap.source_sha256,
+            &snap.space_revision,
+            &palpa_edit::scene_input::SpaceInput {
+                walls: edited,
+                openings: snap.input.openings.clone(),
+                skipped: snap.input.skipped.clone(),
+            },
+        ) {
+            Ok(a) => a,
+            Err(e) => {
+                self.scene_review.status = format!("重建预演场景失败：{e}");
+                return;
+            }
+        };
+        let classification = match palpa_plan::scene::classify_rooms(&snap.scene, &after, &wall_id) {
+            Ok(c) => c,
+            Err(e) => {
+                self.scene_review.status = format!("分类失败：{e}");
+                return;
+            }
+        };
+        // Overlay: old boundaries red, new boundaries blue (orange when pending),
+        // thickened wall footprint orange.
+        let mut segs: Vec<(&'static str, (f64, f64), (f64, f64))> = Vec::new();
+        for item in classification["removed"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+            let id = item["id"].as_str().unwrap_or("");
+            if let Some(room) = snap.scene["rooms"].as_array().and_then(|a| a.iter().find(|r| r["id"].as_str() == Some(id))) {
+                for (a, b) in poly_edges(&room["polygon"]) {
+                    segs.push(("PALPA_PREVIEW_OLD", a, b));
+                }
+            }
+        }
+        for item in classification["added"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+            let id = item["id"].as_str().unwrap_or("");
+            let pending = item["pending_confirmation"] == true;
+            let layer = if pending { "PALPA_PREVIEW_PENDING" } else { "PALPA_PREVIEW_NEW" };
+            if let Some(room) = after["rooms"].as_array().and_then(|a| a.iter().find(|r| r["id"].as_str() == Some(id))) {
+                for (a, b) in poly_edges(&room["polygon"]) {
+                    segs.push((layer, a, b));
+                }
+            }
+        }
+        let wa = &preview["wall_after"];
+        let fp = wall_footprint_poly(&wa["axis"], wa["left_mm"].as_f64().unwrap_or(0.0), wa["right_mm"].as_f64().unwrap_or(0.0));
+        for i in 0..fp.len() {
+            segs.push(("PALPA_PREVIEW_WALL", fp[i], fp[(i + 1) % fp.len()]));
+        }
+        let handles = self.add_preview_segments(&segs);
+        // Frame the changed area.
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for list in ["removed", "added"] {
+            for item in classification[list].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+                if let Some(b) = item["bbox"].as_array() {
+                    if b.len() == 4 {
+                        if let (Some(a0), Some(b0), Some(a1), Some(b1)) = (b[0].as_f64(), b[1].as_f64(), b[2].as_f64(), b[3].as_f64()) {
+                            x0 = x0.min(a0); y0 = y0.min(b0); x1 = x1.max(a1); y1 = y1.max(b1);
+                        }
+                    }
+                }
+            }
+        }
+        if x0.is_finite() {
+            let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+            self.pending_view = Some((cx, cy, (x1 - x0) * 1.5 + 800.0, (y1 - y0) * 1.5 + 800.0, 8));
+        }
+        let s = &classification["summary"];
+        let msg = format!(
+            "预演 {}：{:.0}→{:.0} mm · 房间 {}→{} · 旧边界 {} / 新边界 {} · 待确认 {} · 异常 {} · 叠图 {} 段（仅画布预览，不写入 DWG）",
+            handle, current_t, t,
+            preview["before"]["rooms"], preview["after"]["rooms"],
+            s["removed_rooms"], s["added_rooms"], s["pending_confirmation"], s["anomalies"],
+            handles.len()
+        );
+        self.scene_review.wall_handle = handle;
+        self.scene_review.thickness_mm = t;
+        self.scene_review.revision = base;
+        self.scene_review.issues = snap.scene["issues"].as_array().cloned().unwrap_or_default();
+        self.scene_review.preview = Some(preview);
+        self.scene_review.classification = Some(classification);
+        self.scene_review.overlay_handles = handles;
+        self.scene_review.status = msg.clone();
+        self.status = msg;
+        self.push_history(self.status.clone());
+    }
+
+    fn scene_tab_ui(&mut self, ui: &mut egui::Ui) {
+        let mut do_preview = false;
+        let mut do_clear = false;
+        let mut locate: Option<[f64; 4]> = None;
+        let src = self
+            .source_path
+            .as_ref()
+            .map(|p| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())
+            .unwrap_or_else(|| "（无源图）".into());
+        ui.label(egui::RichText::new(format!("源图：{src}")).small().color(TEXT_WEAK));
+        ui.horizontal(|ui| {
+            ui.label("墙句柄");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.scene_review.wall_handle)
+                    .desired_width(84.0)
+                    .hint_text("0xFF9E5"),
+            );
+            if ui.button("取选中墙").on_hover_text("把当前选中的墙体句柄填入").clicked() {
+                if let Some(o) = self.selected.and_then(|i| self.objects.get(i)) {
+                    if o.wall.is_some() {
+                        self.scene_review.wall_handle = o.handle.clone();
+                    }
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("目标墙厚 mm");
+            ui.add(egui::DragValue::new(&mut self.scene_review.thickness_mm).speed(10.0).range(0.0..=5000.0))
+                .on_hover_text("居中加厚到该总厚（左右各 = 厚度 / 2）；0 表示当前厚度 + 100");
+        });
+        ui.horizontal(|ui| {
+            if ui
+                .add(egui::Button::new(egui::RichText::new("预演墙厚").color(INK).strong()).fill(ACCENT))
+                .on_hover_text("按源图重新读取场景、居中加厚并叠图；不改 DWG")
+                .clicked()
+            {
+                do_preview = true;
+            }
+            let can_clear = !self.scene_review.overlay_handles.is_empty() || self.scene_review.preview.is_some();
+            if ui.add_enabled(can_clear, egui::Button::new("清除叠图")).clicked() {
+                do_clear = true;
+            }
+        });
+        if !self.scene_review.status.is_empty() {
+            ui.label(egui::RichText::new(self.scene_review.status.clone()).small().color(TEXT_WEAK));
+        }
+        if do_preview {
+            self.run_scene_preview();
+        }
+        if do_clear {
+            self.clear_scene_preview();
+        }
+        let cls = self.scene_review.classification.clone();
+        let issues = self.scene_review.issues.clone();
+        let rev = self.scene_review.revision.clone();
+        let Some(cls) = cls else {
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new("选一面墙（或填句柄）→「预演墙厚」：画布叠出旧边界（红）/ 新边界（蓝，待确认橙）/ 加厚后墙面（橙）；下方列出变化房间与问题，点「定位」跳转。")
+                    .small()
+                    .color(TEXT_WEAK),
+            );
+            return;
+        };
+        let s = &cls["summary"];
+        ui.separator();
+        ui.label(
+            egui::RichText::new(format!(
+                "不变 {} · 旧边界 {} · 新边界 {} · 待确认 {} · 异常 {} · rev {}",
+                s["unchanged_rooms"], s["removed_rooms"], s["added_rooms"], s["pending_confirmation"], s["anomalies"],
+                &rev[..rev.len().min(8)]
+            ))
+            .small()
+            .color(TEXT),
+        );
+        let removed = cls["removed"].as_array().cloned().unwrap_or_default();
+        let added = cls["added"].as_array().cloned().unwrap_or_default();
+        let pending_col = egui::Color32::from_rgb(0xb4, 0x53, 0x09);
+        let bbox_of = |it: &serde_json::Value| -> Option<[f64; 4]> {
+            let b = it["bbox"].as_array()?;
+            if b.len() != 4 {
+                return None;
+            }
+            Some([b[0].as_f64()?, b[1].as_f64()?, b[2].as_f64()?, b[3].as_f64()?])
+        };
+        egui::ScrollArea::vertical()
+            .id_salt("palpa_scene_review_list")
+            .auto_shrink([false, false])
+            .max_height(ui.available_height() - 6.0)
+            .show(ui, |ui| {
+                if !removed.is_empty() || !added.is_empty() {
+                    ui.label(egui::RichText::new("边界变化（旧 → 新，IoU）").small().color(TEXT_WEAK));
+                }
+                for it in &removed {
+                    let pending = it["pending_confirmation"] == true;
+                    let matched: Vec<String> = it["matches"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|m| m["space_ref"].as_str().map(|r| format!("{} {:.2}", r, m["iou"].as_f64().unwrap_or(0.0))))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let txt = format!(
+                        "旧 {} {:.2}m² [{}] → {}",
+                        it["space_ref"].as_str().unwrap_or(""),
+                        it["area_m2"].as_f64().unwrap_or(0.0),
+                        it["classification"].as_str().unwrap_or(""),
+                        if matched.is_empty() { "—".to_string() } else { matched.join(", ") }
+                    );
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(txt).small().color(if pending { pending_col } else { TEXT }))
+                                .truncate(),
+                        )
+                        .on_hover_text(format!("id {}
+{}", it["id"].as_str().unwrap_or(""), it["classification"].as_str().unwrap_or("")));
+                        if ui.add(egui::Button::new("定位").small()).clicked() {
+                            locate = bbox_of(it);
+                        }
+                    });
+                }
+                for it in &added {
+                    let pending = it["pending_confirmation"] == true;
+                    let matched: Vec<String> = it["matches"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|m| m["space_ref"].as_str().map(|r| format!("{} {:.2}", r, m["iou"].as_f64().unwrap_or(0.0))))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let txt = format!(
+                        "新 {} {:.2}m² [{}] ← {}",
+                        it["space_ref"].as_str().unwrap_or(""),
+                        it["area_m2"].as_f64().unwrap_or(0.0),
+                        it["classification"].as_str().unwrap_or(""),
+                        if matched.is_empty() { "—".to_string() } else { matched.join(", ") }
+                    );
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(txt).small().color(if pending { pending_col } else { TEXT }))
+                                .truncate(),
+                        )
+                        .on_hover_text(format!("id {}
+{}", it["id"].as_str().unwrap_or(""), it["classification"].as_str().unwrap_or("")));
+                        if ui.add(egui::Button::new("定位").small()).clicked() {
+                            locate = bbox_of(it);
+                        }
+                    });
+                }
+                ui.separator();
+                ui.label(
+                    egui::RichText::new(format!("场景问题 {} 条（点「定位」跳到 bbox）", issues.len()))
+                        .small()
+                        .color(TEXT_WEAK),
+                );
+                let shown = issues.len().min(60);
+                for it in issues.iter().take(shown) {
+                    let txt = format!(
+                        "{} {}",
+                        it["code"].as_str().unwrap_or(""),
+                        it["detail"].as_str().unwrap_or("")
+                    );
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Label::new(egui::RichText::new(txt).small().color(TEXT)).truncate());
+                        if ui.add(egui::Button::new("定位").small()).clicked() {
+                            locate = bbox_of(it);
+                        }
+                    });
+                }
+                if issues.len() > shown {
+                    ui.label(
+                        egui::RichText::new(format!("… 其余 {} 条（MCP cad_scene view=issues 可全量取）", issues.len() - shown))
+                            .small()
+                            .color(TEXT_WEAK),
+                    );
+                }
+            });
+        if let Some(b) = locate {
+            let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+            let w = (b[2] - b[0]) * 1.6 + 800.0;
+            let h = (b[3] - b[1]) * 1.6 + 800.0;
+            self.pending_view = Some((cx, cy, w, h, 10));
+            self.status = format!("定位到 [{:.0}, {:.0} .. {:.0}, {:.0}]", b[0], b[1], b[2], b[3]);
         }
     }
 
@@ -5493,6 +6038,7 @@ fn main() -> eframe::Result<()> {
         compact,
         compact_properties: false,
         layout_probe_done: false,
+        scene_review: SceneReviewState::default(),
     };
 
     let window_title = format!(

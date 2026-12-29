@@ -1,0 +1,48 @@
+{
+ "schema": "palpa.scene.query-regression/1",
+ "source_sha256": "aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a",
+ "revision": "fa7a3379303ff85558f204c7a87867332eb97d5386a632c8c5bb2e318ba9ca42",
+ "queries": [
+  {
+   "query": "full",
+   "bytes": 146112,
+   "elapsed_ms": 396.7
+  },
+  {
+   "query": "object:wall",
+   "bytes": 5872,
+   "elapsed_ms": 332.21
+  },
+  {
+   "query": "object:opening",
+   "bytes": 9054,
+   "elapsed_ms": 328.61
+  },
+  {
+   "query": "object:room",
+   "bytes": 15092,
+   "elapsed_ms": 334.59
+  },
+  {
+   "query": "within:all",
+   "bytes": 127808,
+   "elapsed_ms": 338.93
+  },
+  {
+   "query": "within:door",
+   "bytes": 5825,
+   "elapsed_ms": 329.35
+  },
+  {
+   "query": "near:door",
+   "bytes": 5933,
+   "elapsed_ms": 331.31
+  },
+  {
+   "query": "resize:preview",
+   "bytes": 30243,
+   "elapsed_ms": 364.67
+  }
+ ],
+ "total_bytes": 345939
+}
