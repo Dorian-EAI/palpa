@@ -77,6 +77,11 @@ fn plan_tools_return_text_and_schema_matching_structured_content() {
             assert!(required.contains(&"kind"), "{name}");
         } else if name == "cad_scene" {
             assert_eq!(tool["outputSchema"]["required"], json!(["revision"]));
+        } else if name == "cad_edit" {
+            assert_eq!(
+                tool["outputSchema"]["required"],
+                json!(["applied", "replayed", "out", "verified"])
+            );
         } else {
             assert!(tool.get("outputSchema").is_none(), "{name}");
         }

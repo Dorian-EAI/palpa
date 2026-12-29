@@ -3329,6 +3329,7 @@ dependencies = [
  "palpa-codec",
  "palpa-core",
  "palpa-dwg",
+ "palpa-edit",
  "palpa-plan",
  "palpa-schema",
  "serde_json",
@@ -3367,6 +3368,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "palpa-edit"
+version = "0.1.0"
+dependencies = [
+ "acadrust 0.6.9 (git+https://github.com/CADcoLabs/acadrust?rev=4733d712730c81bc98fa950f24c8e74d1ab4345c)",
+ "palpa-cad",
+ "palpa-codec",
+ "palpa-dwg",
+ "palpa-plan",
+ "palpa-schema",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "palpa-gui"
 version = "0.1.0"
 dependencies = [
@@ -3378,6 +3393,7 @@ dependencies = [
  "palpa-cad",
  "palpa-codec",
  "palpa-dwg",
+ "palpa-edit",
  "palpa-plan",
  "palpa-schema",
  "serde_json",

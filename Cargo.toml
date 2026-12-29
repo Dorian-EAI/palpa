@@ -6,6 +6,7 @@ members = [
     "crates/palpa-dwg",
     "crates/palpa-core",
     "crates/palpa-cad",
+    "crates/palpa-edit",
     "crates/palpa-plan",
     "crates/palpa-cli",
     "crates/palpa-gui",
@@ -31,3 +32,4 @@ palpa-dwg = { path = "crates/palpa-dwg" }
 palpa-core = { path = "crates/palpa-core" }
 palpa-plan = { path = "crates/palpa-plan" }
 palpa-cad = { path = "crates/palpa-cad" }
+palpa-edit = { path = "crates/palpa-edit" }

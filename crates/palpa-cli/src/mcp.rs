@@ -11,321 +11,15 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use palpa_codec::{roundtrip, DecodeOptions};
+pub(crate) use palpa_edit::scene_input::{load_doc, space_input, Doc, Object};
+#[cfg(test)]
+pub(crate) use palpa_edit::scene_input::select_space_objects;
 use palpa_schema::Registry;
-
-struct Object {
-    handle: String,
-    class: String,
-    layer: Option<String>,
-    variant: Option<String>,
-    verified: bool,
-    fields: BTreeMap<String, Value>,
-    /// TDbWall axis geometry, decoded from the ARX-confirmed 85-byte blob.
-    wall: Option<palpa_dwg::wallgeom::WallGeom>,
-}
-
-impl Object {
-    /// Placement anchor: the decoded insertion point, else a wall's midpoint.
-    fn anchor(&self) -> Option<(f64, f64)> {
-        if let (Some(x), Some(y)) = (num(self, "insert_x"), num(self, "insert_y")) {
-            return Some((x, y));
-        }
-        let w = self.wall.as_ref()?;
-        Some((
-            (w.start[0] + w.end[0]) / 2.0,
-            (w.start[1] + w.end[1]) / 2.0,
-        ))
-    }
-
-    /// Wall thickness from the two face offsets: the axis sits between the
-    /// faces, so the thickness is `|左侧宽| + |右侧宽|` regardless of signs
-    /// (the sample file stores them as +50 / +50; the Tianzheng panel can show
-    /// 0 / 100 for the same 100 mm wall).
-    fn wall_thickness(&self) -> Option<f64> {
-        // The blob's faces are the authoritative 左侧宽 / 右侧宽 pair.
-        if let Some(w) = &self.wall {
-            let t = w.faces[0].abs() + w.faces[1].abs();
-            if t > 0.0 {
-                return Some(t);
-            }
-        }
-        let v = |k: &str| num(self, k).filter(|x| *x != 0.0);
-        for (a, b) in [("d1a8", "d1b0"), ("d1b8", "d1c0")] {
-            if let (Some(a), Some(b)) = (v(a), v(b)) {
-                let t = a.abs() + b.abs();
-                if t > 0.0 {
-                    return Some(t);
-                }
-            }
-        }
-        None
-    }
-}
-
-/// Parse the schema's `0x…` hex encoding of `blob_raw`.
-fn hex_bytes(v: Option<&Value>) -> Option<Vec<u8>> {
-    let s = v?.as_str()?.trim_start_matches("0x");
-    if s.len() % 2 != 0 {
-        return None;
-    }
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
-        .collect()
-}
-
-struct Doc {
-    path: PathBuf,
-    version: String,
-    objects: Vec<Object>,
-}
 
 type Result<T> = std::result::Result<T, String>;
 
-fn load_doc(path: &Path, reg: &Registry) -> Result<Doc> {
-    let scan = palpa_dwg::scan(path).map_err(|e| e.to_string())?;
-    let version = scan.version_code.to_string();
-    let layers: HashMap<(String, String), Option<String>> = scan
-        .tch_records()
-        .map(|r| ((r.name.clone(), r.handle.clone()), r.layer.clone()))
-        .collect();
-
-    let bodies = palpa_dwg::filer::bodies(path, None).map_err(|e| e.to_string())?;
-    let opts = DecodeOptions::new(scan.version_code);
-    let mut objects = Vec::new();
-    for b in bodies {
-        let mut chosen: Option<(Option<String>, bool, BTreeMap<String, Value>)> = None;
-        for schema in reg.candidates(&b.class) {
-            if schema.fields.is_empty() {
-                continue;
-            }
-            if !schema.versions.is_empty() && !schema.versions.iter().any(|v| v == &version) {
-                continue;
-            }
-            if let Ok((decoded, report)) = roundtrip(schema, &b.main, &opts) {
-                let mut fields = BTreeMap::new();
-                if let Some(list) = decoded.to_json()["fields"].as_array() {
-                    for f in list {
-                        if let (Some(name), Some(value)) =
-                            (f.get("name").and_then(|v| v.as_str()), f.get("value"))
-                        {
-                            fields.insert(name.to_string(), value.clone());
-                        }
-                    }
-                }
-                if report.equal {
-                    chosen = Some((schema.variant.clone(), true, fields));
-                    break;
-                }
-                if chosen.is_none() {
-                    chosen = Some((schema.variant.clone(), false, fields));
-                }
-            }
-        }
-        let (variant, verified, fields) = chosen.unwrap_or((None, false, BTreeMap::new()));
-        // TDbCurtainWall embeds a TDbWall blob at the same offset, so both
-        // classes yield an axis + two face offsets.
-        let wall = if matches!(b.class.as_str(), "TCH_WALL" | "TCH_CURTAIN_WALL") {
-            hex_bytes(fields.get("blob_raw")).and_then(|raw| palpa_dwg::wallgeom::from_blob(&raw))
-        } else {
-            None
-        };
-        let layer = layers
-            .get(&(b.class.clone(), b.handle.clone()))
-            .cloned()
-            .flatten();
-        objects.push(Object {
-            handle: b.handle,
-            class: b.class,
-            layer,
-            variant,
-            verified,
-            fields,
-            wall,
-        });
-    }
-    Ok(Doc {
-        path: path.to_path_buf(),
-        version,
-        objects,
-    })
-}
-
 fn num(o: &Object, key: &str) -> Option<f64> {
     o.fields.get(key).and_then(|v| v.as_f64())
-}
-
-/// Wall/opening geometry for the space module, in model-space millimetres.
-pub(crate) struct SpaceInput {
-    pub walls: Vec<palpa_plan::space::Wall>,
-    pub openings: Vec<palpa_plan::space::Opening>,
-    /// Objects the reconstruction refused, with the reason and what it costs.
-    pub skipped: Vec<Skipped>,
-}
-
-impl SpaceInput {
-    pub(crate) fn scene_skips(&self) -> Vec<Value> {
-        self.skipped.iter().map(|s| json!({
-            "handle":s.handle,"class":s.class,"reason":s.reason,
-            "impact":s.impact,"at":s.at
-        })).collect()
-    }
-}
-
-/// One object kept out of the space graph. Raw objects stay queryable through
-/// `cad_list` / `cad_get`; only the reconstruction is filtered.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Skipped {
-    pub handle: String,
-    pub class: String,
-    /// Stable code, e.g. `UNVERIFIED`, `MISSING_ROTATION`, `UNKNOWN_KIND`.
-    pub reason: &'static str,
-    /// What was actually seen, e.g. `kind=2` or `missing insert_x`.
-    pub detail: String,
-    /// Which downstream judgement this object can no longer support.
-    pub impact: &'static str,
-    /// Known model-space anchor (opening insertion point or wall midpoint).
-    /// `None` = the object cannot be placed, so no draft can rule it out.
-    pub at: Option<(f64, f64)>,
-}
-
-fn finite_num(o: &Object, key: &str) -> Option<f64> {
-    num(o, key).filter(|v| v.is_finite())
-}
-
-/// Only verified objects with complete geometry enter reconstruction. A door
-/// with an unknown kind or a missing rotation is not guessed: guessing would
-/// invent both its host wall and whether it is a passage.
-fn select_space_objects(objects: &[Object]) -> SpaceInput {
-    let mut walls = Vec::new();
-    let mut openings = Vec::new();
-    let mut skipped = Vec::new();
-    for o in objects {
-        let is_wall = matches!(o.class.as_str(), "TCH_WALL" | "TCH_CURTAIN_WALL");
-        if is_wall {
-            if !o.verified {
-                skipped.push(Skipped {
-                    handle: o.handle.clone(),
-                    class: o.class.clone(),
-                    reason: "UNVERIFIED",
-                    detail: "decode roundtrip mismatch".into(),
-                    impact: "墙体未进入平面图：房间边界可能仍算开敞，面积与门归属不可信",
-                at: o.anchor(),
-                });
-                continue;
-            }
-            match &o.wall {
-                Some(w) => walls.push(palpa_plan::space::Wall {
-                    a: (w.start[0], w.start[1]),
-                    b: (w.end[0], w.end[1]),
-                    left: w.faces[0],
-                    right: w.faces[1],
-                    handle: o.handle.clone(),
-                }),
-                None => skipped.push(Skipped {
-                    handle: o.handle.clone(),
-                    class: o.class.clone(),
-                    reason: "MISSING_GEOMETRY",
-                    detail: "no decodable blob_raw axis".into(),
-                    impact: "墙体未进入平面图：该段边界消失，房间可能被合并或算开敞",
-                at: o.anchor(),
-                }),
-            }
-            continue;
-        }
-        if o.class != "TCH_OPENING" {
-            continue;
-        }
-        if !o.verified {
-            skipped.push(Skipped {
-                handle: o.handle.clone(),
-                class: o.class.clone(),
-                reason: "UNVERIFIED",
-                detail: "decode roundtrip mismatch".into(),
-                impact: "洞口未计入：门/窗缺失，通行链与采光判断都会漏项",
-            at: o.anchor(),
-            });
-            continue;
-        }
-        let (Some(x), Some(y)) = (finite_num(o, "insert_x"), finite_num(o, "insert_y")) else {
-            skipped.push(Skipped {
-                handle: o.handle.clone(),
-                class: o.class.clone(),
-                reason: "MISSING_INSERT",
-                detail: "missing or non-finite insert_x / insert_y".into(),
-                impact: "洞口未计入：无法定位，所在房间与墙侧都无法判断",
-            at: o.anchor(),
-            });
-            continue;
-        };
-        let Some(width) = finite_num(o, "width").filter(|w| *w > 0.0) else {
-            skipped.push(Skipped {
-                handle: o.handle.clone(),
-                class: o.class.clone(),
-                reason: "MISSING_WIDTH",
-                detail: "width missing, non-finite or <= 0".into(),
-                impact: "洞口未计入：无法判断它是否构成可通行开口",
-            at: o.anchor(),
-            });
-            continue;
-        };
-        let Some(rotation) = finite_num(o, "rotation") else {
-            skipped.push(Skipped {
-                handle: o.handle.clone(),
-                class: o.class.clone(),
-                reason: "MISSING_ROTATION",
-                detail: "rotation missing or non-finite".into(),
-                impact: "洞口未计入：无法确定开启方向与所在墙，可能漏门或错配墙侧",
-            at: o.anchor(),
-            });
-            continue;
-        };
-        let kind = match finite_num(o, "kind") {
-            Some(k) if k == 0.0 || k == 1.0 => k as i64,
-            Some(k) => {
-                skipped.push(Skipped {
-                    handle: o.handle.clone(),
-                    class: o.class.clone(),
-                    reason: "UNKNOWN_KIND",
-                    detail: format!("kind={k}"),
-                    impact: "洞口未计入：门与窗不可区分，通行与采光判断都会漏",
-                at: o.anchor(),
-                });
-                continue;
-            }
-            None => {
-                skipped.push(Skipped {
-                    handle: o.handle.clone(),
-                    class: o.class.clone(),
-                    reason: "MISSING_KIND",
-                    detail: "kind field absent (not defaulted to door)".into(),
-                    impact: "洞口未计入：不默认按门处理，避免凭空制造通道",
-                at: o.anchor(),
-                });
-                continue;
-            }
-        };
-        openings.push(palpa_plan::space::Opening {
-            center: (x, y),
-            width,
-            rotation,
-            handle: o.handle.clone(),
-            kind,
-        });
-    }
-    SpaceInput {
-        walls,
-        openings,
-        skipped,
-    }
-}
-
-/// Collect what `palpa space` needs from the same decoded objects the MCP
-/// tools serve, so the two never disagree about a field.
-pub(crate) fn space_input(path: &Path, reg: &Registry) -> Result<SpaceInput> {
-    let doc = load_doc(path, reg)?;
-    Ok(select_space_objects(&doc.objects))
 }
 
 fn object_json(o: &Object) -> Value {
@@ -525,6 +219,28 @@ fn tools() -> Value {
                     "base_revision":{"type":"string"},"wall_id":{"type":"string"},
                     "thickness_mm":{"type":"number","exclusiveMinimum":0,"maximum":10000}
                 }}
+            }}
+        },
+        {
+            "name": "cad_edit",
+            "outputSchema": {"type":"object","required":["applied","replayed","out","verified"],"properties":{
+                "applied":{"type":"boolean"},"replayed":{"type":"boolean"},"out":{"type":"string"},
+                "out_sha256":{"type":"string"},"operation_id":{"type":"string"},
+                "base_revision":{"type":"string"},"preview_revision":{"type":"string"},
+                "wall_before":{"type":"object"},"wall_after":{"type":"object"},
+                "face_lines":{"type":"object"},"native":{"type":"object"},"hosts":{"type":"object"},
+                "verified":{"type":"object"},"journal":{"type":"string"}
+            }},
+            "description": "Apply one confirmed centred wall resize (op=wall_resize) to a NEW DWG; the source is never modified. Requires the fresh base_revision, the preview's after.revision as confirm_preview, and an operation_id (same id + same request returns the recorded result without rewriting; same id + different parameters is OPERATION_CONFLICT). Output must not exist. Reopens the saved file and verifies native faces, base face lines, hosted openings and the full scene against the confirmed preview before committing; failures leave no output. Requires role planner or admin.",
+            "inputSchema": {"type":"object","required":["path","out","op","wall","thickness_mm","base_revision","confirm_preview","operation_id"],"additionalProperties":false,"properties":{
+                "path":doc_id,
+                "out":{"type":"string","description":"New output DWG path (must not exist, never the source)"},
+                "op":{"type":"string","enum":["wall_resize"]},
+                "wall":{"type":"string","description":"Scene wall id or raw handle"},
+                "thickness_mm":{"type":"number","exclusiveMinimum":0,"maximum":10000},
+                "base_revision":{"type":"string"},
+                "confirm_preview":{"type":"string","description":"after.revision of the confirmed cad_scene preview"},
+                "operation_id":{"type":"string"}
             }}
         },
         {
@@ -2418,11 +2134,38 @@ fn call(
     docs: &mut HashMap<String, Arc<Doc>>,
     reg: &Registry,
     plan_store: &mut PlanStore,
+    schema_dir: &Path,
 ) -> Result<Value> {
     if let Some(plan) = name.strip_prefix("plan_") {
         return call_plan(plan, args, plan_store);
     }
     let path = require(args, "path")?;
+    if name == "cad_edit" {
+        if !plan_store.role.can_plan() {
+            return Err(format!(
+                "PERMISSION_DENIED: role {} cannot call cad_edit",
+                plan_store.role.label()
+            ));
+        }
+        let op = require(args, "op")?;
+        if op != "wall_resize" {
+            return Err(format!("UNKNOWN_EDIT_OP: `{op}` (supported: wall_resize)"));
+        }
+        let req = palpa_edit::tx::WallResizeRequest {
+            source: PathBuf::from(path),
+            out: PathBuf::from(require(args, "out")?),
+            wall: require(args, "wall")?.to_string(),
+            thickness_mm: args
+                .get("thickness_mm")
+                .and_then(Value::as_f64)
+                .ok_or("MISSING_THICKNESS: thickness_mm must be a number")?,
+            base_revision: require(args, "base_revision")?.to_string(),
+            confirm_preview: require(args, "confirm_preview")?.to_string(),
+            operation_id: require(args, "operation_id")?.to_string(),
+            schema_dir: schema_dir.to_path_buf(),
+        };
+        return palpa_edit::tx::apply_wall_resize(&req);
+    }
     if name == "cad_scene" {
         let file = Path::new(path);
         let hash = || std::fs::read(file).map(|b| crate::sha256_hex(&b)).map_err(|e| e.to_string());
@@ -2842,7 +2585,7 @@ pub fn serve(
             "tools/call" => {
                 let name = params.get("name").and_then(|v| v.as_str()).unwrap_or_default();
                 let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                let outcome = call(name, &args, &mut docs, &reg, &mut plan_store);
+                let outcome = call(name, &args, &mut docs, &reg, &mut plan_store, schema_dir);
                 let is_plan_tool = name.starts_with("plan_");
                 let result = match outcome {
                     Ok(v) => {
@@ -2853,7 +2596,7 @@ pub fn serve(
                         });
                         // Text content stays for existing callers; plan tools
                         // additionally return schema-described structuredContent.
-                        if is_plan_tool || name == "cad_scene" {
+                        if is_plan_tool || name == "cad_scene" || name == "cad_edit" {
                             result["structuredContent"] = v;
                         }
                         result
@@ -3095,7 +2838,7 @@ mod tests {
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names.iter().filter(|name| name.starts_with("cad_")).count(), 9);
+        assert_eq!(names.iter().filter(|name| name.starts_with("cad_")).count(), 10);
         for name in [
             "plan_import",
             "plan_inspect",
@@ -3792,6 +3535,11 @@ mod tests {
                 assert!(required.contains(&"kind"), "{name}: kind must be required");
             } else if name == "cad_scene" {
                 assert_eq!(tool["outputSchema"]["required"], json!(["revision"]));
+            } else if name == "cad_edit" {
+                assert_eq!(
+                    tool["outputSchema"]["required"],
+                    json!(["applied", "replayed", "out", "verified"])
+                );
             } else {
                 assert!(tool.get("outputSchema").is_none(), "cad tool {name} keeps legacy shape");
             }

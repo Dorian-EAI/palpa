@@ -16,6 +16,7 @@ palpa-dwg.workspace = true
 palpa-cad = { workspace = true, features = ["io"] }
 palpa-core.workspace = true
 palpa-plan.workspace = true
+palpa-edit.workspace = true
 
 [[bin]]
 name = "palpa"

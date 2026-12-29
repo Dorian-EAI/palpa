@@ -437,3 +437,11 @@ python3 tools/arx/winres.py strings out/arx/sys24x64/tch_kerncmd.arx --json out/
 - **精简布局（批次 3）**：左栏「布局:精简/完整」按钮或 `PALPA_GUI_COMPACT=1`；`palpa_apply_layout` 隐藏 CADCraft 自带 `show_toolsets`/`show_palettes` 停靠面板，Palpa 外栏换独立 id 默认 220/276（完整 256/318），工具栏/页签/命令行/状态栏保留。实测 1280×800：完整 **22.1%**（283/1280）→ 精简 **61.3%**（784/1280）；1440×900 请求在本机 1366 屏被钳到 1352 长，精简 **63.3%**（`PALPA_GUI_WINDOW`+`PALPA_GUI_LAYOUT_PROBE`）。截图 `out/gui-rea/22`、`23`。
 - **其它**：左栏「另存 DWG」改原生保存对话框（默认 `<源名>_palpa.dwg`，`.dxf` 后缀转导出 DXF，取消不写）；方案过期时预览页签标题加「（过期）」。
 - 未做/限制见 ROUND3 §8（原位修改检测、`MAX_UNDO` 位移、中文输入法 Enter、非 macOS 对话框、完整布局重排、T1–T6 人工录屏仍缺辅助功能权限）。测试 **207 passed / 0 failed / 0 warnings**。
+
+### 十四版（2026-12-29）：精简布局设为默认 + 墙体宽度走共享操作（`palpa-edit`）
+
+- **精简布局默认**：`compact` 默认 `true`（`PALPA_GUI_COMPACT=0` 启动即完整布局）；精简模式下右侧属性面板默认收起（`compact_properties = false`），左栏新增「特性」开关展开/收起对象列表与属性；按钮文案改为「完整布局 / 精简布局」（精简时显示「完整布局」）。`palpa_apply_layout` 与 `PALPA_GUI_WINDOW` / `PALPA_GUI_LAYOUT_PROBE` 不变。
+- **共享墙宽操作**：GUI 墙体对话框应用后，`after_object_edited_with_pre` 改为调用 `palpa_edit::wall::apply_wall_width(doc, drawing, schema_dir, handle, [左宽, 右宽], 墙高)`——与 MCP `cad_edit`（op=`wall_resize`）同一实现。原生 blob 写 `TDbWall.faces`（`0x45`/`0x4d`）+ 墙高（`0x3d`），经 `patch_custom_entity` 自校验；同时原地移动底图两侧面线。成功后把返回的 `blob_hex` 写回 `objects[i].fields["blob_raw"]`，跳过旧的 `patch_native_for_object` 墙体路径（此前只写轴/高、faces 留旧值）。原生写回失败时回退到只移画布面线并保留原错误提示。
+- **面线移动安全规则**：`LINE` 仅当两个端点都在本墙跨度内（`t ∈ [-250, l+250]`）才移动，跨墙共享线整条不动；`LwPolyline`（房间闭合轮廓）移动该偏移上的整条共线顶点串——修复旧逻辑只移窗口内顶点、把矩形轮廓拉成斜线的问题（真实样图 `0xFF9E5` 南面 = 矩形 `0x10A9CA`）。
+- `live.rs` 的 `measure_wall_faces`/`move_wall_face_lines`/`transform_drawing_entities` 改为 `palpa_edit::wall` 的薄封装（`TchObject` 的 `measured_faces`/`wall.faces`/`base_faces_moved` 仍由 GUI 维护）。
+- 验证：`cargo test --workspace` **218 passed / 0 failed / 0 warnings**；`PALPA_GUI_DEMO=undo_check` → `PASS`（共享操作 → 撤销 → 磁盘重读还原 → 重做）；`PALPA_GUI_DEMO=close_check` → `PASS`。事务与复核细节见 [SCENE-EDIT-ROUND1](SCENE-EDIT-ROUND1.md)。

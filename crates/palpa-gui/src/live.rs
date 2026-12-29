@@ -1362,158 +1362,17 @@ fn click_opening_batch(
     }
 }
 
+/// Face-line measurement and moves live in `palpa-edit::wall`, the same code
+/// the MCP/CLI edit transaction runs; these wrappers keep the GUI's object
+/// model (`TchObject`) in sync with the shared result.
+pub use palpa_edit::wall::measure_wall_faces;
+
 pub fn transform_drawing_entities(
     drawing: &mut Drawing,
     handles: &[u64],
     f: &dyn Fn(f64, f64) -> Option<(f64, f64)>,
 ) -> usize {
-    let Some(store) = drawing.space_mut(&palpa_cad::doc::Space::Model) else {
-        return 0;
-    };
-    let mut n = 0;
-    for h in handles {
-        store.modify(Handle(*h), |ent| match &mut ent.kind {
-            EntityKind::Line(ln) => {
-                if let Some((x1, y1)) = f(ln.a.x, ln.a.y) {
-                    ln.a.x = x1;
-                    ln.a.y = y1;
-                }
-                if let Some((x2, y2)) = f(ln.b.x, ln.b.y) {
-                    ln.b.x = x2;
-                    ln.b.y = y2;
-                }
-                n += 1;
-            }
-            EntityKind::LwPolyline(pl) => {
-                for v in &mut pl.vertices {
-                    if let Some((nx, ny)) = f(v.p.x, v.p.y) {
-                        v.p.x = nx;
-                        v.p.y = ny;
-                    }
-                }
-                n += 1;
-            }
-            EntityKind::Text(t) => {
-                if let Some((nx, ny)) = f(t.insert.x, t.insert.y) {
-                    t.insert.x = nx;
-                    t.insert.y = ny;
-                    n += 1;
-                }
-            }
-            _ => {}
-        });
-    }
-    n
-}
-
-fn model_segments(drawing: &Drawing) -> Vec<(f64, f64, f64, f64, u64)> {
-    let mut out = Vec::new();
-    let Some(store) = drawing.space(&palpa_cad::doc::Space::Model) else {
-        return out;
-    };
-    for e in store.iter() {
-        if e.common.layer.eq_ignore_ascii_case(LAYER_TCH) {
-            continue;
-        }
-        let h = e.handle.0;
-        match &e.kind {
-            EntityKind::Line(ln) => {
-                out.push((ln.a.x, ln.a.y, ln.b.x, ln.b.y, h));
-            }
-            EntityKind::LwPolyline(pl) => {
-                let n = pl.vertices.len();
-                if n < 2 {
-                    continue;
-                }
-                let cnt = if pl.closed { n } else { n - 1 };
-                for i in 0..cnt {
-                    let a = pl.vertices[i].p;
-                    let b = pl.vertices[(i + 1) % n].p;
-                    out.push((a.x, a.y, b.x, b.y, h));
-                }
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
-fn dominant_side_cluster(
-    segs: &[(f64, f64, f64, f64, u64)],
-    sx: f64, sy: f64, ex: f64, ey: f64, positive: bool,
-) -> Option<(f64, Vec<u64>)> {
-    let dx = ex - sx;
-    let dy = ey - sy;
-    let l = (dx * dx + dy * dy).sqrt();
-    if l < 50.0 {
-        return None;
-    }
-    let (ux, uy) = (dx / l, dy / l);
-    let (nx, ny) = (-uy, ux);
-    let mut cand: Vec<(f64, u64)> = Vec::new();
-    for &(x1, y1, x2, y2, h) in segs {
-        let (ldx, ldy) = (x2 - x1, y2 - y1);
-        let ll = (ldx * ldx + ldy * ldy).sqrt();
-        if ll < 40.0 || (ldx * uy - ldy * ux).abs() / ll > 0.012 {
-            continue;
-        }
-        let mx = (x1 + x2) / 2.0;
-        let my = (y1 + y2) / 2.0;
-        let off = (mx - sx) * nx + (my - sy) * ny;
-        if (positive && off <= 10.0) || (!positive && off >= -10.0) {
-            continue;
-        }
-        if off.abs() > 600.0 {
-            continue;
-        }
-        let t1 = (x1 - sx) * ux + (y1 - sy) * uy;
-        let t2 = (x2 - sx) * ux + (y2 - sy) * uy;
-        let ov = l.min(t1.max(t2)) - 0.0_f64.max(t1.min(t2));
-        if ov > 0.45 * l.min(ll) {
-            cand.push((off, h));
-        }
-    }
-    if cand.is_empty() {
-        return None;
-    }
-    let mut votes: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
-    for (off, _) in &cand {
-        *votes.entry((off / 5.0).round() as i64).or_insert(0) += 1;
-    }
-    let (&best_bin, _) = votes.iter().max_by(|(a_bin, a_v), (b_bin, b_v)| {
-        a_v.cmp(b_v).then_with(|| {
-            // Tie-breaker: smaller |offset| (closer to wall axis) wins.
-            (b_bin.abs() as i64).cmp(&(a_bin.abs() as i64))
-        })
-    })?;
-    let center = best_bin as f64 * 5.0;
-    let mut hs: Vec<u64> = cand
-        .iter()
-        .filter(|(o, _)| (o - center).abs() <= 5.0)
-        .map(|(_, h)| *h)
-        .collect();
-    hs.sort_unstable();
-    hs.dedup();
-    if hs.is_empty() {
-        return None;
-    }
-    let mut sum = 0.0;
-    for h in &hs {
-        let vals: Vec<f64> = cand.iter().filter(|(_, ch)| ch == h).map(|(o, _)| *o).collect();
-        sum += vals.iter().sum::<f64>() / vals.len().max(1) as f64;
-    }
-    Some((sum / hs.len() as f64, hs))
-}
-
-pub fn measure_wall_faces(
-    drawing: &Drawing,
-    start: (f64, f64),
-    end: (f64, f64),
-) -> Option<[f64; 2]> {
-    let segs = model_segments(drawing);
-    let pos = dominant_side_cluster(&segs, start.0, start.1, end.0, end.1, true)?;
-    let neg = dominant_side_cluster(&segs, start.0, start.1, end.0, end.1, false)?;
-    Some([pos.0, -neg.0])
+    palpa_edit::wall::transform_drawing_entities(drawing, handles, f)
 }
 
 pub fn move_wall_face_lines(
@@ -1526,57 +1385,25 @@ pub fn move_wall_face_lines(
     let Some(w) = o.wall.as_ref() else {
         return Err("非墙体对象，无轴线".into());
     };
-    let (sx, sy) = (w.start[0], w.start[1]);
-    let (ex, ey) = (w.end[0], w.end[1]);
-    let segs = model_segments(drawing);
-    let pos = dominant_side_cluster(&segs, sx, sy, ex, ey, true);
-    let neg = dominant_side_cluster(&segs, sx, sy, ex, ey, false);
-    let (Some((pos_off, pos_hs)), Some((neg_off, neg_hs))) = (pos, neg) else {
-        return Err("画布模型空间未匹配到该墙两侧面线，改用叠加线显示".into());
-    };
-
-    let dx = ex - sx;
-    let dy = ey - sy;
-    let l = (dx * dx + dy * dy).sqrt().max(1e-6);
-    let (ux, uy) = (dx / l, dy / l);
-    let (nx, ny) = (-uy, ux);
-    let d_pos = new_left - pos_off;
-    let d_neg = (-new_right) - neg_off;
-
-    let mut handles: Vec<u64> = pos_hs.iter().chain(neg_hs.iter()).copied().collect();
-    handles.sort_unstable();
-    handles.dedup();
-
-    let f = move |x: f64, y: f64| -> Option<(f64, f64)> {
-        let off = (x - sx) * nx + (y - sy) * ny;
-        let t = (x - sx) * ux + (y - sy) * uy;
-        if t < -250.0 || t > l + 250.0 {
-            return None;
-        }
-        if (off - pos_off).abs() <= 6.0 && d_pos.abs() > 1e-9 {
-            return Some((x + nx * d_pos, y + ny * d_pos));
-        }
-        if (off - neg_off).abs() <= 6.0 && d_neg.abs() > 1e-9 {
-            return Some((x + nx * d_neg, y + ny * d_neg));
-        }
-        None
-    };
-
-    let n_canvas = transform_drawing_entities(drawing, &handles, &f);
-    let mut n_native = 0;
-    if let Some(doc) = cad_doc {
-        n_native = writeback::transform_native_geometry(doc, &handles, &f);
-    }
-    if n_canvas == 0 && n_native == 0 {
-        return Err("两侧面线顶点位移数为 0".into());
-    }
+    let start = (w.start[0], w.start[1]);
+    let end = (w.end[0], w.end[1]);
+    let rep = palpa_edit::wall::move_wall_face_lines(drawing, cad_doc, start, end, new_left, new_right)?;
     o.edit.measured_faces = Some([new_left, new_right]);
     if let Some(wm) = o.wall.as_mut() {
         wm.faces = [new_left, new_right];
     }
+    let side = |name: &str, m: &Option<palpa_edit::wall::SideMove>| -> String {
+        match m {
+            Some(m) => format!("{name} {:.1}→{:.1}（移动 {:+.1}mm）", m.from, m.to, m.to - m.from),
+            None => format!("{name} 未匹配到底图面线"),
+        }
+    };
     Ok(format!(
-        "原地平移底图墙面线：左 {pos_off:.1}→{new_left:.1}（移动 {d_pos:+.1}mm），右 {:.1}→{new_right:.1}；画布改 {n_canvas} 个图元、原生 DWG 改 {n_native} 个图元",
-        -neg_off
+        "原地平移底图墙面线：{}，{}；画布改 {} 个图元、原生 DWG 改 {} 个图元",
+        side("左", &rep.left),
+        side("右", &rep.right),
+        rep.canvas_entities,
+        rep.native_entities
     ))
 }
 

@@ -1,0 +1,252 @@
+{
+  "base_revision": "fa7a3379303ff85558f204c7a87867332eb97d5386a632c8c5bb2e318ba9ca42",
+  "classification": {
+    "added": [],
+    "anomalies": [],
+    "removed": [],
+    "requires_review": true,
+    "schema": "palpa.scene.review.classification/1",
+    "summary": {
+      "added_rooms": 0,
+      "anomalies": 0,
+      "boundary_change": 0,
+      "merge": 0,
+      "merge_part": 0,
+      "new_unmatched": 0,
+      "pending_confirmation": 0,
+      "removed_rooms": 0,
+      "split": 0,
+      "split_child": 0,
+      "unchanged_rooms": 33,
+      "vanished": 0
+    },
+    "unchanged": [
+      {
+        "area_m2": 27.28636,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-5894997121502e2856cbad0f72a053c4958c71d8cf6c6e84ecb591f029c29388",
+        "space_ref": "room#1"
+      },
+      {
+        "area_m2": 19.9,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-71bb64bb2b8875ab2d56b43ad9558051b8776ab559ed9b9d2faead4da2951b80",
+        "space_ref": "room#2"
+      },
+      {
+        "area_m2": 15.025518,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-dd6430f49557bdd1c4b7d112d9431cb5105609e89e1d69dba93c8c1d3bbdb3f9",
+        "space_ref": "room#3"
+      },
+      {
+        "area_m2": 12.01,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-21afb1d37722ce0ca1b6f043d23e5014c6885f0c6ad129c756ab328db081dc8b",
+        "space_ref": "room#4"
+      },
+      {
+        "area_m2": 11.29,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-71a2c8a45e3572aa460918f637a8796b29d055a255e906898df0615763c0031c",
+        "space_ref": "room#5"
+      },
+      {
+        "area_m2": 7.41636,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-0f2c1af4cbd94f6fa412981f570ae14b7ef1e69d768de467fc64637a55f8d3c1",
+        "space_ref": "room#6"
+      },
+      {
+        "area_m2": 6.21,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-aea7db9f9931f0eec9ed1805fd7a52e8cf9c61ac61cfd1a729b95243422849c3",
+        "space_ref": "room#7"
+      },
+      {
+        "area_m2": 6.16,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-ab18305e9d5afc22a012239449b2c868a5ba56a21bfdc7c7189812cc73ca98b3",
+        "space_ref": "room#8"
+      },
+      {
+        "area_m2": 5.89,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-b324576c01d22e1bbfca16b43a168dc3d23638f02978c190dc5aad47d79124a0",
+        "space_ref": "room#9"
+      },
+      {
+        "area_m2": 3.23,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-800c5e99e6ec9e1e79d007623262877af9253b1571310a5d69422b0295ddc28f",
+        "space_ref": "room#10"
+      },
+      {
+        "area_m2": 2.661254,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-ec35428fb3871dff9b2ef6846e8682fa61424cea56277786748086310eed2317",
+        "space_ref": "room#11"
+      },
+      {
+        "area_m2": 2.64,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-65ac489e0ea60d265a516d0d5363b6c596a60a3e26b84768c210e3303fdca8f7",
+        "space_ref": "room#12"
+      },
+      {
+        "area_m2": 2.64,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-d2b76b793ac825716cf99296d242c001710cf5c0431bb27f008353515eb37461",
+        "space_ref": "room#13"
+      },
+      {
+        "area_m2": 2.53,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-565b78671fcdb360f97c65c955448ea943d3a4ace2f0fb46c12682c5c386bf17",
+        "space_ref": "room#14"
+      },
+      {
+        "area_m2": 2.52,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-f7f557097e0e53a33e1aee4f1b9bc0a66f71de7d1329caab4e605b0f005f083a",
+        "space_ref": "room#15"
+      },
+      {
+        "area_m2": 2.4,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-40b79612d52d1a12ac909c3a5f9f86c7c37f2d0ae3c4b57bb8b700199af595a1",
+        "space_ref": "room#16"
+      },
+      {
+        "area_m2": 2.325,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-3d9a6c0a830b1ea34468c8826f0aeabd8df2fffe075619831e5e31f40121bfa6",
+        "space_ref": "room#17"
+      },
+      {
+        "area_m2": 1.716,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-a31676cb53c04f9682319cde7535e0b38e87b09b34d43c46a1d6e89de1a4959e",
+        "space_ref": "room#18"
+      },
+      {
+        "area_m2": 1.4504,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-ec8561baed2ab4c46b4848822637335a0b803b1f8c551c027796a11bcf49172b",
+        "space_ref": "room#19"
+      },
+      {
+        "area_m2": 1.44,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-7f03b25afb807d06e2bf92a3d7558fe2a777f1b5d0ceff75ec3cb318cec46764",
+        "space_ref": "room#20"
+      },
+      {
+        "area_m2": 1.323,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-16aa3757b1e10974fd786d085c25279254fd39edd5481915d95cc558abe4d4f5",
+        "space_ref": "room#21"
+      },
+      {
+        "area_m2": 0.975,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-f5b47b70108acd8628f2735b17ddcae91a143c0882176dbcced173b58466450b",
+        "space_ref": "room#22"
+      },
+      {
+        "area_m2": 0.96,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-9b3d17e6123c1b5adbd2a1bda4b48ca61cb135485fcb925fae51168e7e968848",
+        "space_ref": "room#23"
+      },
+      {
+        "area_m2": 0.9125,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-e21c710eb0d5ad1126ce8e8df8beed681127b25568eb06a97be75c8751c0b5c4",
+        "space_ref": "room#24"
+      },
+      {
+        "area_m2": 0.84,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-9f84596154c69a8b3936eb3a57cc70837afe2fcd1cb51ac140d7bb687acb3515",
+        "space_ref": "room#25"
+      },
+      {
+        "area_m2": 0.8,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-125d97a14d78fe4402a981107c023218b4bf647b1e0d2568ff28855e948d4faa",
+        "space_ref": "room#26"
+      },
+      {
+        "area_m2": 0.776264,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-550e84944bb18535da1323ce1429521e492965c7596dcf48fe137993ea68b0f1",
+        "space_ref": "room#27"
+      },
+      {
+        "area_m2": 0.76,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-f640e37d776b78f5afd5e0347e42d0c90658112daa0fadbb5bb235481f878dc2",
+        "space_ref": "room#28"
+      },
+      {
+        "area_m2": 0.56,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-8785d9a1ed3abdc815bfd2d7b955ddce9d2220b8fb65dae35e7a2c1bf20da454",
+        "space_ref": "room#29"
+      },
+      {
+        "area_m2": 0.55,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-ba124033a1b4f26c969231417a924886c58bc8b1e89c1d164844fbe0dbd3d299",
+        "space_ref": "room#30"
+      },
+      {
+        "area_m2": 0.55,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-6efe88ccd22fd094cf3d9496bc68de992a23598081948b99d592c4593b41cba4",
+        "space_ref": "room#31"
+      },
+      {
+        "area_m2": 0.54,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-96999ddb02dc645af4b4e6ab970c786fb07fe0d02beab1adb383f207315be50a",
+        "space_ref": "room#32"
+      },
+      {
+        "area_m2": 0.54,
+        "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-b60a376645c863f61b096ce26173706120f8e1cc14ef11713b59598453708955",
+        "space_ref": "room#33"
+      }
+    ],
+    "wall_id": "wall-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-0xB57F8"
+  },
+  "handle": "0xB57F8",
+  "note": "classification is estimated from polygon overlap; ambiguous cases stay pending_confirmation and need a human overlay check",
+  "preview": {
+    "after": {
+      "issues": 105,
+      "openings": 40,
+      "revision": "8d71f5aa0ad1095dd838c611fcfea33fcf13b56954ffdc99854e8989beb833d6",
+      "rooms": 33,
+      "skipped": 0,
+      "walls": 146
+    },
+    "before": {
+      "issues": 101,
+      "openings": 40,
+      "revision": "fa7a3379303ff85558f204c7a87867332eb97d5386a632c8c5bb2e318ba9ca42",
+      "rooms": 33,
+      "skipped": 0,
+      "walls": 146
+    },
+    "changed_openings": 0,
+    "issues_added": 8,
+    "issues_removed": 4
+  },
+  "preview_after_revision": "8d71f5aa0ad1095dd838c611fcfea33fcf13b56954ffdc99854e8989beb833d6",
+  "requires_review": true,
+  "schema": "palpa.scene.review/1",
+  "thickness_mm": 200.0,
+  "wall_after": {
+    "axis": [
+      [
+        0.0,
+        1250.0
+      ],
+      [
+        4680.0,
+        1250.0
+      ]
+    ],
+    "handle": "0xB57F8",
+    "id": "wall-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-0xB57F8",
+    "left_mm": 100.0,
+    "right_mm": 100.0
+  },
+  "wall_before": {
+    "axis": [
+      [
+        0.0,
+        1250.0
+      ],
+      [
+        4680.0,
+        1250.0
+      ]
+    ],
+    "handle": "0xB57F8",
+    "id": "wall-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-0xB57F8",
+    "left_mm": 50.0,
+    "right_mm": 50.0
+  },
+  "wall_id": "wall-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-0xB57F8"
+}

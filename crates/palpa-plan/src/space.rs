@@ -1669,6 +1669,61 @@ mod tests {
         assert!(reconstruct(&walls, &[], 2.).rooms.is_empty());
     }
 
+    fn thin_rect(x0: f64, y0: f64, x1: f64, y1: f64, t: f64) -> Vec<Wall> {
+        let mk = |a, b| Wall { a, b, left: t, right: t, handle: "t".into() };
+        vec![
+            mk((x0, y0), (x1, y0)),
+            mk((x1, y0), (x1, y1)),
+            mk((x1, y1), (x0, y1)),
+            mk((x0, y1), (x0, y0)),
+        ]
+    }
+
+    #[test]
+    fn thin_walls_close_only_within_their_own_reach() {
+        // 100 mm faces → reach 2 * 100 + tol = 202 mm. A 100 mm gap closes
+        // (same room count as no gap); a 250 mm gap stays open, and a distant
+        // 400 mm wall must not lend its thickness (old global max: 802 mm).
+        let gap0 = thin_rect(0., 0., 4000., 3000., 100.);
+        let mut gap100 = gap0.clone();
+        gap100[0].b.0 -= 100.0;
+        let mut gap250 = gap0.clone();
+        gap250[0].b.0 -= 250.0;
+        let base = reconstruct(&gap0, &[], 2.);
+        let closed = reconstruct(&gap100, &[], 2.);
+        let open = reconstruct(&gap250, &[], 2.);
+        assert_eq!(closed.rooms.len(), base.rooms.len(), "100 mm gap closes");
+        assert_ne!(open.rooms.len(), base.rooms.len(), "250 mm gap stays open");
+        let mut with_remote = gap250.clone();
+        with_remote.push(Wall {
+            a: (20000., 0.), b: (21000., 0.), left: 400., right: 400.,
+            handle: "remote".into(),
+        });
+        let far = reconstruct(&with_remote, &[], 2.);
+        assert_eq!(far.rooms.len(), open.rooms.len(), "distant thick wall must not close the gap");
+    }
+
+    #[test]
+    fn manual_face_reach_is_not_borrowed_from_a_distant_thick_wall() {
+        let mut walls = rect_walls(0., 0., 4000., 3000.);
+        walls.pop(); // west edge missing
+        // A manual face 150 mm short of the south wall: its own reach is 0, so
+        // only the 100 mm floor applies and the gap stays open.
+        let short = SpacePatch {
+            manual_faces: vec![ManualFace { id: "m1".into(), a: (0., 3000.), b: (0., 150.) }],
+            ..Default::default()
+        };
+        let local = reconstruct_with(&walls, &[], &short, 2.);
+        assert_eq!(local.rooms.len(), 0, "150 mm gap beyond the 100 mm floor");
+        walls.push(Wall {
+            a: (20000., 0.), b: (21000., 0.), left: 400., right: 400.,
+            handle: "remote".into(),
+        });
+        let far = reconstruct_with(&walls, &[], &short, 2.);
+        assert_eq!(far.rooms.len(), 0, "distant thick wall must not extend the manual face");
+        let _ = local;
+    }
+
     fn rect_walls(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Wall> {
         let mk = |a, b| Wall {
             a,

@@ -1,0 +1,16 @@
+[package]
+name = "palpa-edit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared edit core: decoded scene input, native wall-width write-back, face-line moves and journaled apply with reopen verification"
+
+[dependencies]
+acadrust.workspace = true
+palpa-cad = { workspace = true, features = ["io"] }
+palpa-codec.workspace = true
+palpa-dwg.workspace = true
+palpa-plan.workspace = true
+palpa-schema.workspace = true
+serde_json.workspace = true
+sha2.workspace = true

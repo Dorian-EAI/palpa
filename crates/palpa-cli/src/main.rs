@@ -1,5 +1,6 @@
 mod mcp;
 mod scene_bundle;
+mod scene_review;
 
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
@@ -224,10 +225,30 @@ enum Cmd {
         #[arg(long, value_name = "SHA", requires = "draft_site")]
         expect_revision: Option<String>,
     },
+    /// Geometry review of one wall resize: room-change classification, old/new
+    /// boundary overlay SVG and report skeleton (read-only; nothing is written to the DWG)
+    SceneReview {
+        dwg: PathBuf,
+        /// Scene wall id (`wall-<source>-<handle>`) or raw handle (e.g. 0xFF9E5)
+        #[arg(long)]
+        wall: String,
+        /// Target total thickness in mm (centred: left = right = thickness / 2)
+        #[arg(long)]
+        thickness: f64,
+        /// New output directory (must not exist)
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Draft conversion/completion: legacy draft → standard, draft + fill → Site task
     Draft {
         #[command(subcommand)]
         cmd: DraftCmd,
+    },
+    /// Apply one confirmed edit to a NEW DWG (source untouched): journaled,
+    /// idempotent by operation id, reopened and verified before commit
+    Edit {
+        #[command(subcommand)]
+        cmd: EditCmd,
     },
     /// Serve the read/query tools over MCP (stdio), so an agent can drive the IR
     Mcp {
@@ -296,6 +317,33 @@ enum Cmd {
         /// Only this layout variant (default: the one that verifies)
         #[arg(long)]
         variant: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum EditCmd {
+    /// Centred wall-width resize — the same operation `cad_edit` runs over MCP
+    Wall {
+        /// Source DWG (never modified)
+        dwg: PathBuf,
+        /// New output DWG; must not exist and must not be the source
+        #[arg(long)]
+        out: PathBuf,
+        /// Scene wall id (`wall-<source>-<handle>`) or raw handle (e.g. 0xFF9E5)
+        #[arg(long)]
+        wall: String,
+        /// Target total thickness in mm (left = right = thickness / 2)
+        #[arg(long)]
+        thickness: f64,
+        /// Scene revision from `palpa space --scene-out` / `cad_scene`
+        #[arg(long)]
+        base_revision: String,
+        /// after.revision of the confirmed `cad_scene` preview
+        #[arg(long)]
+        confirm_preview: String,
+        /// Idempotency key: same id + same request replays, never rewrites
+        #[arg(long)]
+        operation_id: String,
     },
 }
 
@@ -1692,6 +1740,105 @@ fn run() -> Result<(), String> {
 
 
         }
+        Cmd::SceneReview { dwg, wall, thickness, out } => {
+            let registry = Registry::load_dir(&cli.schema_dir).map_err(|e| e.to_string())?;
+            let snap = palpa_edit::scene_input::scene_from_path(&dwg, &registry)?;
+            let base = snap.scene["revision"].as_str().unwrap_or_default().to_string();
+            let walls_json = snap.scene["walls"].as_array().ok_or("BROKEN_SCENE")?;
+            let resolved = walls_json.iter().find_map(|w| {
+                let id = w["id"].as_str()?;
+                let handle = w["handle"].as_str()?;
+                (id == wall.as_str() || handle.eq_ignore_ascii_case(wall.as_str())).then(|| (id.to_string(), handle.to_string()))
+            });
+            let (wall_id, handle) = resolved.ok_or_else(|| format!("UNKNOWN_WALL: {wall}"))?;
+            let preview = palpa_plan::scene::preview(
+                &snap.source_sha256,
+                &snap.space_revision,
+                &snap.input.walls,
+                &snap.input.openings,
+                &snap.input.scene_skips(),
+                &serde_json::json!({"resize": {
+                    "base_revision": base,
+                    "wall_id": wall_id,
+                    "thickness_mm": thickness,
+                }}),
+            )?;
+            let idx = snap.input.walls.iter().position(|w| w.handle.eq_ignore_ascii_case(&handle)).ok_or("UNKNOWN_WALL")?;
+            let mut edited = snap.input.walls.clone();
+            edited[idx].left = thickness / 2.0;
+            edited[idx].right = thickness / 2.0;
+            let after = palpa_edit::scene_input::scene_from_input(
+                &snap.source_sha256,
+                &snap.space_revision,
+                &palpa_edit::scene_input::SpaceInput {
+                    walls: edited,
+                    openings: snap.input.openings.clone(),
+                    skipped: snap.input.skipped.clone(),
+                },
+            )?;
+            let classification = palpa_plan::scene::classify_rooms(&snap.scene, &after, &wall_id)?;
+            let wall_before = preview["wall_before"].clone();
+            let wall_after = preview["wall_after"].clone();
+            let review = serde_json::json!({
+                "schema": "palpa.scene.review/1",
+                "wall_id": wall_id,
+                "handle": handle,
+                "thickness_mm": thickness,
+                "base_revision": base,
+                "preview_after_revision": preview["after"]["revision"],
+                "wall_before": wall_before,
+                "wall_after": wall_after,
+                "preview": {
+                    "before": preview["before"],
+                    "after": preview["after"],
+                    "changed_openings": preview["changed_openings"].as_array().map(|a| a.len()).unwrap_or(0),
+                    "issues_added": preview["issues_added"].as_array().map(|a| a.len()).unwrap_or(0),
+                    "issues_removed": preview["issues_removed"].as_array().map(|a| a.len()).unwrap_or(0),
+                },
+                "classification": classification,
+                "requires_review": true,
+                "note": "classification is estimated from polygon overlap; ambiguous cases stay pending_confirmation and need a human overlay check",
+            });
+            scene_review::write(&out, &snap.scene, &after, &wall_id, thickness, &review)?;
+            let s = &classification["summary"];
+            println!(
+                "scene-review {} wall {} ({}) {:.0}->{:.0} mm: unchanged {} removed {} added {} boundary_change {} split {} merge {} pending {} anomalies {}",
+                out.display(),
+                handle,
+                wall_id,
+                wall_before["left_mm"].as_f64().unwrap_or(0.0) + wall_before["right_mm"].as_f64().unwrap_or(0.0),
+                thickness,
+                s["unchanged_rooms"], s["removed_rooms"], s["added_rooms"],
+                s["boundary_change"], s["split"], s["merge"],
+                s["pending_confirmation"], s["anomalies"]
+            );
+            return Ok(());
+        }
+        Cmd::Edit { cmd } => match cmd {
+            EditCmd::Wall {
+                dwg,
+                out,
+                wall,
+                thickness,
+                base_revision,
+                confirm_preview,
+                operation_id,
+            } => {
+                let req = palpa_edit::tx::WallResizeRequest {
+                    source: dwg.clone(),
+                    out: out.clone(),
+                    wall: wall.clone(),
+                    thickness_mm: thickness.clone(),
+                    base_revision: base_revision.clone(),
+                    confirm_preview: confirm_preview.clone(),
+                    operation_id: operation_id.clone(),
+                    schema_dir: cli.schema_dir.clone(),
+                };
+                let result = palpa_edit::tx::apply_wall_resize(&req)?;
+                println!("{}", serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?);
+                return Ok(());
+            }
+        },
         Cmd::Space {
             dwg,
             tol,

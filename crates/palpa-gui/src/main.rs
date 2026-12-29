@@ -2329,24 +2329,69 @@ impl PalpaWindow {
         let class = self.objects[i].class.clone();
 
         let mut face_move_note: Option<String> = None;
+        let mut wall_patched = false;
+        let mut wall_changed_fields: Vec<String> = Vec::new();
+        let mut wall_blob_hex: Option<String> = None;
         let is_wall = matches!(class.as_str(), "TCH_WALL" | "TCH_CURTAIN_WALL");
         self.objects[i].edit.base_faces_moved = false;
         self.sync_undo_state();
         let before_len = self.undo_stack_len();
         let snap = pre.unwrap_or_else(|| self.capture_native_snap());
+        let schema_dir = tianz::schema_dir();
         let ok_tx = live::edit_drawing_tx(&mut self.editor.session, "应用构件参数", |d| {
             if is_wall {
-                if let Some(w) = self.objects[i].wall.as_ref() {
-                    let (nl, nr) = (w.faces[0], w.faces[1]);
-                    let res = live::move_wall_face_lines(d, self.cad_doc.as_mut(), &mut self.objects[i], nl, nr);
+                if let Some(w) = self.objects[i].wall.clone() {
+                    let (nl, nr, nh) = (w.faces[0], w.faces[1], w.height);
+                    let handle_s = self.objects[i]
+                        .edit
+                        .native_tch_handle
+                        .clone()
+                        .unwrap_or_else(|| self.objects[i].handle.clone());
+                    // Shared operation (palpa_edit::wall::apply_wall_width): native
+                    // TDbWall.faces + height in the blob and the base face lines move
+                    // together; the MCP/CLI `cad_edit` transaction runs the same code.
+                    let res = match self.cad_doc.as_mut() {
+                        Some(doc) => {
+                            palpa_edit::wall::apply_wall_width(doc, d, &schema_dir, &handle_s, [nl, nr], nh)
+                        }
+                        None => Err("当前不是原生 DWG 文档，无法写原生墙宽".to_string()),
+                    };
                     match res {
-                        Ok(m) => {
-                            self.objects[i].edit.base_faces_moved = true;
-                            face_move_note = Some(m);
+                        Ok(rep) => {
+                            wall_patched = true;
+                            wall_changed_fields = rep.changed_fields.clone();
+                            wall_blob_hex = Some(rep.blob_hex.clone());
+                            match &rep.face_lines {
+                                Ok(fm) => {
+                                    self.objects[i].edit.base_faces_moved = fm.moved || fm.matched_sides() > 0;
+                                    face_move_note = Some(format!(
+                                        "原地平移底图墙面线：{}；画布改 {} 个图元、原生 DWG 改 {} 个图元",
+                                        if fm.moved {
+                                            format!("左 {:?}→{:.1}，右 {:?}→{:.1}", fm.left.as_ref().map(|m| m.from), nl, fm.right.as_ref().map(|m| m.from), nr)
+                                        } else {
+                                            "面线已在目标位置".to_string()
+                                        },
+                                        fm.canvas_entities, fm.native_entities
+                                    ));
+                                }
+                                Err(e) => {
+                                    self.objects[i].edit.base_faces_moved = false;
+                                    face_move_note = Some(format!("原生墙宽已改写，但{e}"));
+                                }
+                            }
                         }
                         Err(e) => {
-                            self.objects[i].edit.base_faces_moved = false;
-                            face_move_note = Some(e);
+                            let fallback = live::move_wall_face_lines(d, None, &mut self.objects[i], nl, nr);
+                            match fallback {
+                                Ok(m) => {
+                                    self.objects[i].edit.base_faces_moved = true;
+                                    face_move_note = Some(format!("{m}；原生写回未执行（{e}）"));
+                                }
+                                Err(e2) => {
+                                    self.objects[i].edit.base_faces_moved = false;
+                                    face_move_note = Some(format!("{e}；{e2}"));
+                                }
+                            }
                         }
                     }
                 }
@@ -2360,7 +2405,27 @@ impl PalpaWindow {
             .map(|n| format!("；{n}"))
             .unwrap_or_default();
 
-        let native_note = if let Some(doc) = self.cad_doc.as_mut() {
+        let native_note = if wall_patched {
+            if let Some(doc) = self.cad_doc.as_mut() {
+                live::sync_object_native(doc, &mut self.objects[i]);
+            }
+            if let Some(hex) = wall_blob_hex {
+                self.objects[i].fields.insert("blob_raw".into(), serde_json::Value::from(hex));
+            }
+            if wall_changed_fields.is_empty() {
+                "；原生参数无净变化".to_string()
+            } else {
+                self.native_patch_count += 1;
+                self.log_event(serde_json::json!({
+                    "kind": "native_tch_patch",
+                    "handle": handle,
+                    "class": class,
+                    "fields_changed": wall_changed_fields,
+                    "via": "palpa_edit::wall::apply_wall_width",
+                }));
+                "；原生墙宽/墙高已重编码改写（自校验通过），点左上「另存 DWG」写出副本".to_string()
+            }
+        } else if let Some(doc) = self.cad_doc.as_mut() {
             live::sync_object_native(doc, &mut self.objects[i]);
             match live::patch_native_for_object(doc, &tianz::schema_dir(), &self.objects[i]) {
                 Ok(Some(rep)) if !rep.changed.is_empty() => {
