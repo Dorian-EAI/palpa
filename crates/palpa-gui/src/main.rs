@@ -371,6 +371,7 @@ struct PalpaWindow {
     plan_preview_uid: Option<u64>,
     /// 精简布局：收起 CADCraft 自带工具集/图层特性面板并收窄外栏.
     compact: bool,
+    compact_properties: bool,
     /// `PALPA_GUI_LAYOUT_PROBE` already printed.
     layout_probe_done: bool,
 }
@@ -471,7 +472,9 @@ impl eframe::App for PalpaWindow {
         }
 
         self.left_panel(ui);
-        self.right_panel(ui);
+        if !self.compact || self.compact_properties {
+            self.right_panel(ui);
+        }
         self.command_bar(ui);
         self.editor.ui(ui);
         // The file-tab bar and the File menu live inside the CADCraft UI: a
@@ -4173,10 +4176,14 @@ impl PalpaWindow {
                 ui.horizontal(|ui| {
                     ui.heading(egui::RichText::new("Palpa").size(17.0).color(ACCENT).strong());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let lbl = if self.compact { "布局:精简" } else { "布局:完整" };
+                        if self.compact {
+                            ui.toggle_value(&mut self.compact_properties, "特性")
+                                .on_hover_text("展开或收起右侧对象列表和属性");
+                        }
+                        let lbl = if self.compact { "完整布局" } else { "精简布局" };
                         if ui
                             .add(egui::Button::new(egui::RichText::new(lbl).small()).frame(false))
-                            .on_hover_text("切换布局：精简收起 CADCraft 自带工具集/图层特性面板并收窄两侧外栏（画布更宽，1280 宽下目标 ≥60%）；完整恢复全部面板")
+                            .on_hover_text("精简布局优先显示画布，完整布局展开全部工具和属性面板")
                             .clicked()
                         {
                             toggle_compact = true;
@@ -5331,11 +5338,10 @@ fn main() -> eframe::Result<()> {
     let mut editor = CadApp::new(session, file_bridge.services());
     // Keep all CADCraft chrome enabled (defaults) alongside the outer Palpa panels.
     editor.ui.interface_language = cadcraft_ui_egui::i18n::Preference::Chinese;
-    // 精简布局（PALPA_GUI_COMPACT=1 或窗口左栏「布局」按钮）：收起 CADCraft 自带
-    // 工具集 / 图层特性停靠面板，外栏收窄，画布在 1280 宽窗口可达 ≥60%。
+    // Default to a wide canvas. PALPA_GUI_COMPACT=0 restores all panels.
     let compact = std::env::var("PALPA_GUI_COMPACT")
         .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes"))
-        .unwrap_or(false);
+        .unwrap_or(true);
     palpa_apply_layout(&mut editor.ui, compact);
 
     let categories = tianz_ui::catalog();
@@ -5420,6 +5426,7 @@ fn main() -> eframe::Result<()> {
         pending_close: None,
         plan_preview_uid: None,
         compact,
+        compact_properties: false,
         layout_probe_done: false,
     };
 
