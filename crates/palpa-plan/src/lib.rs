@@ -22,6 +22,7 @@ pub mod diff;
 pub mod sheet;
 pub mod site;
 pub mod space;
+pub mod scene;
 pub mod storage;
 
 pub use storage::{outcome_from_storage, outcome_to_storage};

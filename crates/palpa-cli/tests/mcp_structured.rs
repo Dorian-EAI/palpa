@@ -75,6 +75,8 @@ fn plan_tools_return_text_and_schema_matching_structured_content() {
                 .filter_map(|v| v.as_str())
                 .collect();
             assert!(required.contains(&"kind"), "{name}");
+        } else if name == "cad_scene" {
+            assert_eq!(tool["outputSchema"]["required"], json!(["revision"]));
         } else {
             assert!(tool.get("outputSchema").is_none(), "{name}");
         }

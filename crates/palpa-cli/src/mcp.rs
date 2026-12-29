@@ -164,6 +164,15 @@ pub(crate) struct SpaceInput {
     pub skipped: Vec<Skipped>,
 }
 
+impl SpaceInput {
+    pub(crate) fn scene_skips(&self) -> Vec<Value> {
+        self.skipped.iter().map(|s| json!({
+            "handle":s.handle,"class":s.class,"reason":s.reason,
+            "impact":s.impact,"at":s.at
+        })).collect()
+    }
+}
+
 /// One object kept out of the space graph. Raw objects stay queryable through
 /// `cad_list` / `cad_get`; only the reconstruction is filtered.
 #[derive(Clone, Debug, PartialEq)]
@@ -500,6 +509,23 @@ fn tools() -> Value {
                 "class": { "type": "string" },
                 "limit": { "type": "integer", "default": 500 }
             }, "required": ["path", "kind"] }
+        },
+        {
+            "name": "cad_scene",
+            "outputSchema":{"type":"object","required":["revision"],"properties":{
+                "revision":{"type":"string"},"items":{"type":"array"},
+                "dry_run":{"type":"boolean"},"changed_openings":{"type":"array"},
+                "added_rooms":{"type":"array"},"removed_rooms":{"type":"array"}
+            }},
+            "description": "Read fresh DWG topology (2 mm tolerance). Query walls for IDs and revision, then resize a wall symmetrically in memory to preview room and opening changes. No write or compliance check.",
+            "inputSchema": {"type":"object","required":["path"],"additionalProperties":false,"properties":{
+                "path":doc_id,
+                "view":{"type":"string","enum":["summary","walls","rooms","openings","issues","skipped","full"]},
+                "resize":{"type":"object","additionalProperties":false,"required":["base_revision","wall_id","thickness_mm"],"properties":{
+                    "base_revision":{"type":"string"},"wall_id":{"type":"string"},
+                    "thickness_mm":{"type":"number","exclusiveMinimum":0,"maximum":10000}
+                }}
+            }}
         },
         {
             "name": "cad_bbox",
@@ -2397,6 +2423,19 @@ fn call(
         return call_plan(plan, args, plan_store);
     }
     let path = require(args, "path")?;
+    if name == "cad_scene" {
+        let file = Path::new(path);
+        let hash = || std::fs::read(file).map(|b| crate::sha256_hex(&b)).map_err(|e| e.to_string());
+        let source = hash()?;
+        let input = space_input(file, reg)?;
+        if hash()? != source {
+            return Err("REVISION_CONFLICT: drawing changed during read".into());
+        }
+        let revision = crate::space_revision(&source, "", "");
+        return palpa_plan::scene::preview(
+            &source, &revision, &input.walls, &input.openings, &input.scene_skips(), args,
+        );
+    }
     let doc = get_doc(docs, reg, path)?;
     match name {
         "cad_open" => {
@@ -2814,7 +2853,7 @@ pub fn serve(
                         });
                         // Text content stays for existing callers; plan tools
                         // additionally return schema-described structuredContent.
-                        if is_plan_tool {
+                        if is_plan_tool || name == "cad_scene" {
                             result["structuredContent"] = v;
                         }
                         result
@@ -3056,7 +3095,7 @@ mod tests {
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names.iter().filter(|name| name.starts_with("cad_")).count(), 8);
+        assert_eq!(names.iter().filter(|name| name.starts_with("cad_")).count(), 9);
         for name in [
             "plan_import",
             "plan_inspect",
@@ -3751,6 +3790,8 @@ mod tests {
                     .filter_map(|v| v.as_str())
                     .collect();
                 assert!(required.contains(&"kind"), "{name}: kind must be required");
+            } else if name == "cad_scene" {
+                assert_eq!(tool["outputSchema"]["required"], json!(["revision"]));
             } else {
                 assert!(tool.get("outputSchema").is_none(), "cad tool {name} keeps legacy shape");
             }

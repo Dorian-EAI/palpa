@@ -7,3 +7,4 @@ description = "Explicit-geometry planning: band packing, net areas, window adjac
 
 [dependencies]
 serde_json.workspace = true
+sha2.workspace = true

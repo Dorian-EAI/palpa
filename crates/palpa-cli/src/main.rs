@@ -1,4 +1,5 @@
 mod mcp;
+mod scene_bundle;
 
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
@@ -210,6 +211,9 @@ enum Cmd {
         /// Write the reconstruction (JSON) to this file
         #[arg(long)]
         json: Option<PathBuf>,
+        /// Export a new read-only scene directory (JSON, linked SVG, manifest)
+        #[arg(long)]
+        scene_out: Option<PathBuf>,
         /// Draft a Site JSON from one reconstructed room (e.g. room#10)
         #[arg(long, value_name = "ROOM", requires = "draft_out")]
         draft_site: Option<String>,
@@ -1696,6 +1700,7 @@ fn run() -> Result<(), String> {
             restore,
             undo,
             json,
+            scene_out,
             draft_site,
             draft_out,
             expect_revision,
@@ -1764,13 +1769,7 @@ fn run() -> Result<(), String> {
                     }
                 }
             }
-            let revision = sha256_hex(
-                format!(
-                    "palpa-space-v1\n{source_sha}\n{}\n{provenance}",
-                    patch_text.as_deref().unwrap_or("")
-                )
-                .as_bytes(),
-            );
+            let revision = space_revision(&source_sha, patch_text.as_deref().unwrap_or(""), &provenance);
 
             let input = mcp::space_input(&dwg, &registry)?;
             let base_rec = palpa_plan::space::reconstruct(&input.walls, &input.openings, tol);
@@ -1781,6 +1780,18 @@ fn run() -> Result<(), String> {
                 tol,
             );
 
+            if let Some(dir) = scene_out {
+                let current = std::fs::read(&dwg).map_err(|e| e.to_string())?;
+                if sha256_hex(&current) != source_sha {
+                    return Err("REVISION_CONFLICT: drawing changed during read".into());
+                }
+                let scene = palpa_plan::scene::build(
+                    &source_sha, &revision, tol, &input.walls, &input.openings,
+                    &rec, &input.scene_skips(),
+                )?;
+                scene_bundle::write(&dir, &scene)?;
+                println!("scene revision {}", scene["revision"]);
+            }
             println!("revision {revision} · source {source_sha}");
             if let Some(room_id) = &draft_site {
                 let refused: Vec<palpa_plan::space::RefusedObject> = input
@@ -3034,6 +3045,10 @@ fn scheme_panels(
 }
 
 /// SHA-256 in lowercase hex; the revision and patch base digests.
+fn space_revision(source: &str, patch: &str, provenance: &str) -> String {
+    sha256_hex(format!("palpa-space-v1\n{source}\n{patch}\n{provenance}").as_bytes())
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(bytes);

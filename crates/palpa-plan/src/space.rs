@@ -397,13 +397,7 @@ pub fn reconstruct_with(
     // we synthesise stop short of the joint. Close those corners by running
     // each dangling end forward until it meets another face — a mitre, not a
     // bigger snap tolerance (which merges distinct corners instead).
-    let max_extend = 2.0
-        * walls
-            .iter()
-            .map(|w| w.left.abs().max(w.right.abs()))
-            .fold(0.0, f64::max)
-        + tol;
-    extend_ends(&mut segments, max_extend.max(100.0));
+    extend_ends(&mut segments, walls, tol);
 
     let segments = split_all(&segments, tol);
     let (nodes, edges, node_sources) = build_graph(&segments, tol);
@@ -1397,7 +1391,12 @@ fn split_all(segments: &[Seg], tol: f64) -> Vec<Seg> {
 /// Run each dangling face end forward along its own direction until it meets
 /// another face — the mitre Tianzheng already applied when it drew the lines.
 /// Every target comes from the original set, so extensions do not cascade.
-fn extend_ends(faces: &mut [Seg], max_extend: f64) {
+fn extend_ends(faces: &mut [Seg], walls: &[Wall], tol: f64) {
+    // A thick wall elsewhere in the drawing must not bridge unrelated gaps.
+    let reach = |source| match source {
+        Source::Wall(i) => walls[i].left.abs().max(walls[i].right.abs()),
+        Source::Manual(_) => 0.0,
+    };
     let original = faces.to_vec();
     for (i, face) in original.iter().enumerate() {
         for end in 0..2 {
@@ -1419,6 +1418,7 @@ fn extend_ends(faces: &mut [Seg], max_extend: f64) {
                     continue;
                 }
                 if let Some(t) = ray_segment(p, (dx, dy), (seg.a, seg.b)) {
+                    let max_extend = (2.0 * reach(face.source).max(reach(seg.source)) + tol).max(100.0);
                     if t > 1e-6 && t <= max_extend && best.is_none_or(|b| t < b) {
                         best = Some(t);
                     }
@@ -1655,6 +1655,19 @@ fn perimeter(ring: &[(f64, f64)]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distant_wall_thickness_does_not_close_local_gap() {
+        let mut walls = rect_walls(0., 0., 4000., 3000.);
+        walls[0].b.0 -= 250.;
+        let baseline = reconstruct(&walls, &[], 2.);
+        assert!(baseline.rooms.is_empty());
+        walls.push(Wall {
+            a: (20000., 0.), b: (21000., 0.), left: 150., right: 150.,
+            handle: "remote".into(),
+        });
+        assert!(reconstruct(&walls, &[], 2.).rooms.is_empty());
+    }
 
     fn rect_walls(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Wall> {
         let mk = |a, b| Wall {
