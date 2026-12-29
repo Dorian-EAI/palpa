@@ -81,7 +81,7 @@ CLOSE-CHECK applied=true dirty=true prompt_ok=true pending_ok=true saved_ok=true
 ## 8. 仍未做 / 仍受限
 
 - **T1–T6 完整人工录屏**：仍受辅助功能权限（`osascript System Events` 被拒 -10004）限制，只能做上述钩子 + 截图；手点按钮/中文输入法/真实对话框选择路径的路径未走。
-- **原位修改检测**（§2 限制）；**`MAX_UNDO` 2000 位移**（§3）；**中文输入法 Enter**（§4）。
+- **原位修改检测（已修，后续轮次）**：`live::uncaptured_canvas_entities` 现在比较同句柄标准实体的几何签名（Line/LwPolyline/Circle/Arc/Text/MText），把「handle 不变、画布几何已改」的原位编辑按「图层（原位改动）」计入保存/关闭披露，单测覆盖；**`MAX_UNDO` 2000 位移**：原生日志上限 32 步先于引擎 `MAX_UNDO=2000` 触发 `Evicted` 警告，实际不会先撞 2000；**中文输入法 Enter**（§4）仍未做。
 - **非 macOS 原生文件对话框**：仍无（目标平台只有 macOS arm64，无验证环境）。
 - **完整布局重排**（§5 限制）。
-- 关闭弹窗的「取消 / 不保存」按钮点击路径与「保存」路径共用 `handle_close_action`/`answer_close`，只对保存路径做了 `close_check`；取消/不保存仅代码审阅 + 引擎自身 `closing.rs` 测试覆盖。
+- 关闭弹窗「取消 / 不保存」已补自动化钩子：`PALPA_GUI_DEMO=close_cancel_check` → `CLOSE-CANCEL-CHECK dirty=true pending_ok=true docs_after=1 -> PASS`；`close_discard_check` → `CLOSE-DISCARD-CHECK dirty=true pending_ok=true docs_after=0 -> PASS`（此前仅代码审阅）。

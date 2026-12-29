@@ -973,6 +973,118 @@ pub fn export_drawing_dxf_to(drawing: &Drawing, target: &Path) -> Result<(PathBu
 /// is not counted here although its geometry changed only on the canvas).
 ///
 /// Returns `(total, per-layer counts sorted by count desc)`.
+fn sig_mix(h: &mut u64, v: u64) {
+    *h = (*h ^ v).wrapping_mul(0x1000_0000_1b3);
+}
+
+/// Geometry signature of a standard native entity (same handle, different
+/// coordinates ⇒ an in-place edit the DWG copy cannot see). Custom `TCH_*`
+/// entities return `None`: their edits go through the verified bitstream path.
+fn native_geom_sig(e: &acadrust::EntityType) -> Option<u64> {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    match e {
+        acadrust::EntityType::Line(l) => {
+            sig_mix(&mut h, 1);
+            for v in [l.start.x, l.start.y, l.end.x, l.end.y] {
+                sig_mix(&mut h, v.to_bits());
+            }
+        }
+        acadrust::EntityType::LwPolyline(p) => {
+            sig_mix(&mut h, 2);
+            for v in &p.vertices {
+                sig_mix(&mut h, v.location.x.to_bits());
+                sig_mix(&mut h, v.location.y.to_bits());
+            }
+        }
+        acadrust::EntityType::Circle(c) => {
+            sig_mix(&mut h, 3);
+            for v in [c.center.x, c.center.y, c.radius] {
+                sig_mix(&mut h, v.to_bits());
+            }
+        }
+        acadrust::EntityType::Arc(a) => {
+            sig_mix(&mut h, 4);
+            for v in [a.center.x, a.center.y, a.radius, a.start_angle, a.end_angle] {
+                sig_mix(&mut h, v.to_bits());
+            }
+        }
+        acadrust::EntityType::Text(t) => {
+            sig_mix(&mut h, 5);
+            for v in [t.insertion_point.x, t.insertion_point.y] {
+                sig_mix(&mut h, v.to_bits());
+            }
+            for b in t.value.as_bytes() {
+                sig_mix(&mut h, *b as u64);
+            }
+        }
+        acadrust::EntityType::MText(t) => {
+            sig_mix(&mut h, 6);
+            for v in [t.insertion_point.x, t.insertion_point.y] {
+                sig_mix(&mut h, v.to_bits());
+            }
+            for b in t.value.as_bytes() {
+                sig_mix(&mut h, *b as u64);
+            }
+        }
+        _ => return None,
+    }
+    Some(h)
+}
+
+fn drawing_geom_sig(kind: &EntityKind) -> Option<u64> {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    match kind {
+        EntityKind::Line(ln) => {
+            sig_mix(&mut h, 1);
+            for v in [ln.a.x, ln.a.y, ln.b.x, ln.b.y] {
+                sig_mix(&mut h, v.to_bits());
+            }
+        }
+        EntityKind::LwPolyline(pl) => {
+            sig_mix(&mut h, 2);
+            for v in &pl.vertices {
+                sig_mix(&mut h, v.p.x.to_bits());
+                sig_mix(&mut h, v.p.y.to_bits());
+            }
+        }
+        EntityKind::Circle(c) => {
+            sig_mix(&mut h, 3);
+            for v in [c.center.x, c.center.y, c.radius] {
+                sig_mix(&mut h, v.to_bits());
+            }
+        }
+        EntityKind::Arc(a) => {
+            sig_mix(&mut h, 4);
+            for v in [a.center.x, a.center.y, a.radius, a.start, a.end] {
+                sig_mix(&mut h, v.to_bits());
+            }
+        }
+        EntityKind::Text(t) => {
+            sig_mix(&mut h, 5);
+            for v in [t.insert.x, t.insert.y] {
+                sig_mix(&mut h, v.to_bits());
+            }
+            for b in t.value.as_bytes() {
+                sig_mix(&mut h, *b as u64);
+            }
+        }
+        EntityKind::MText(t) => {
+            sig_mix(&mut h, 6);
+            for v in [t.insert.x, t.insert.y] {
+                sig_mix(&mut h, v.to_bits());
+            }
+            for b in t.contents.as_bytes() {
+                sig_mix(&mut h, *b as u64);
+            }
+        }
+        _ => return None,
+    }
+    Some(h)
+}
+
+/// Canvas model-space entities absent from `cad_doc` / overlay tracking, OR
+/// standard entities kept the same handle but changed geometry in the canvas
+/// (an in-place CADCraft edit that a DWG copy of `cad_doc` cannot see).
 pub fn uncaptured_canvas_entities(
     drawing: &Drawing,
     cad_doc: &CadDocument,
@@ -983,20 +1095,35 @@ pub fn uncaptured_canvas_entities(
     let Some(store) = drawing.space(&Space::Model) else {
         return (0, Vec::new());
     };
-    let mut known: HashSet<u64> = cad_doc
-        .entities()
-        .map(|e| e.common().handle.value())
-        .collect();
+    let mut native_sigs: HashMap<u64, Option<u64>> = HashMap::new();
+    for e in cad_doc.entities() {
+        native_sigs.insert(e.common().handle.value(), native_geom_sig(e));
+    }
+    let mut overlay: HashSet<u64> = HashSet::new();
     for o in objects {
-        known.extend(o.canvas_handles.iter().copied());
+        overlay.extend(o.canvas_handles.iter().copied());
     }
     for s in sym_instances {
-        known.extend(s.canvas_handles.iter().copied());
+        overlay.extend(s.canvas_handles.iter().copied());
     }
     let mut by: HashMap<String, usize> = HashMap::new();
     for e in store.iter() {
-        if !known.contains(&e.handle.0) {
-            *by.entry(e.common.layer.clone()).or_default() += 1;
+        let h = e.handle.0;
+        if overlay.contains(&h) {
+            continue;
+        }
+        match native_sigs.get(&h) {
+            None => {
+                *by.entry(e.common.layer.clone()).or_default() += 1;
+            }
+            Some(Some(sig)) => {
+                if drawing_geom_sig(&e.kind) != Some(*sig) {
+                    *by.entry(format!("{}（原位改动）", e.common.layer)).or_default() += 1;
+                }
+            }
+            Some(None) => {
+                // custom TCH entity or unsupported kind: covered by native bitstream
+            }
         }
     }
     let total: usize = by.values().sum();
@@ -2267,5 +2394,26 @@ mod tests {
         assert_eq!(n2, 1, "mirrored handle no longer counts: {rows2:?}");
         assert_eq!(rows2[0], ("MY_LAYER".to_string(), 1));
         let _ = h2;
+
+        // In-place edit of a native standard LINE (same handle) is now caught.
+        let mut d3 = palpa_cad::new_drawing();
+        let h3 = palpa_cad::add_model_entity(
+            &mut d3,
+            "WALL",
+            palpa_cad::doc::EntityKind::Line(DocLine { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) }),
+        )
+        .unwrap();
+        let (n3, rows3) = uncaptured_canvas_entities(&d3, &cad2, &[], &[]);
+        assert_eq!(n3, 0, "identical handle+geometry is covered: {rows3:?}");
+        if let Some(st) = d3.space_mut(&Space::Model) {
+            st.modify(palpa_cad::doc::Handle(h3.0), |ent| {
+                if let palpa_cad::doc::EntityKind::Line(ln) = &mut ent.kind {
+                    ln.b.x = 99.0;
+                }
+            });
+        }
+        let (n4, rows4) = uncaptured_canvas_entities(&d3, &cad2, &[], &[]);
+        assert_eq!(n4, 1, "in-place handle-preserving change must be disclosed: {rows4:?}");
+        assert_eq!(rows4[0], ("WALL（原位改动）".to_string(), 1));
     }
 }

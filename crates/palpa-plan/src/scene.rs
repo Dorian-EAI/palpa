@@ -279,6 +279,10 @@ pub fn preview(
 pub(crate) const MATCH_SHARE: f64 = 0.15;
 /// Below this IoU a 1:1 boundary change is still reported but flagged.
 pub(crate) const CONFIDENT_IOU: f64 = 0.8;
+/// A 1:1 reshape that BOTH loses and gains more than 0.01 m² has a local
+/// step/notch (e.g. a thickened wall meeting a neighbouring face); keep it for
+/// human confirmation instead of silently accepting it as a clean shift.
+const SEAM_STEP_M2: f64 = 0.01;
 /// Rooms whose nearest boundary point is farther than this from the wall axis
 /// are "distant": a resize must not touch them at all.
 pub const DISTANT_WALL_MM: f64 = 1500.0;
@@ -342,7 +346,7 @@ pub(crate) fn overlap_area(a: &[(f64, f64)], b: &[(f64, f64)]) -> f64 {
     if x1 <= x0 || y1 <= y0 {
         return 0.0;
     }
-    let step = ((x1 - x0).max(y1 - y0) / 120.0).max(10.0);
+    let step = ((x1 - x0).max(y1 - y0) / 240.0).max(5.0);
     let nx = (((x1 - x0) / step).ceil() as usize).max(1);
     let ny = (((y1 - y0) / step).ceil() as usize).max(1);
     let mut n = 0usize;
@@ -358,7 +362,31 @@ pub(crate) fn overlap_area(a: &[(f64, f64)], b: &[(f64, f64)]) -> f64 {
     n as f64 * ((x1 - x0) / nx as f64) * ((y1 - y0) / ny as f64)
 }
 
-pub(crate) fn dist_point_seg(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+/// Deterministic grid area estimate using the same sampling density as
+/// `overlap_area`, so `lost = area - overlap` and `gained` stay consistent and
+/// non-negative.
+pub(crate) fn grid_area(poly: &[(f64, f64)]) -> f64 {
+    let (x0, y0, x1, y1) = poly_bbox(poly);
+    if x1 <= x0 || y1 <= y0 {
+        return 0.0;
+    }
+    let step = ((x1 - x0).max(y1 - y0) / 240.0).max(5.0);
+    let nx = (((x1 - x0) / step).ceil() as usize).max(1);
+    let ny = (((y1 - y0) / step).ceil() as usize).max(1);
+    let mut n = 0usize;
+    for i in 0..nx {
+        let x = x0 + (i as f64 + 0.5) * (x1 - x0) / nx as f64;
+        for j in 0..ny {
+            let y = y0 + (j as f64 + 0.5) * (y1 - y0) / ny as f64;
+            if point_in_poly(x, y, poly) {
+                n += 1;
+            }
+        }
+    }
+    n as f64 * ((x1 - x0) / nx as f64) * ((y1 - y0) / ny as f64)
+}
+
+fn dist_point_seg(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let l2 = dx * dx + dy * dy;
     if l2 <= 0.0 {
@@ -413,8 +441,8 @@ pub fn classify_rooms(before: &Value, after: &Value, wall_id: &str) -> Result<Va
     let poly_cache = |rooms: &[&Value]| -> Vec<Vec<(f64, f64)>> { rooms.iter().map(|r| poly_of(r)).collect() };
     let old_polys = poly_cache(&removed);
     let new_polys = poly_cache(&added);
-    let old_areas: Vec<f64> = old_polys.iter().map(|p| poly_area(p)).collect();
-    let new_areas: Vec<f64> = new_polys.iter().map(|p| poly_area(p)).collect();
+    let old_areas: Vec<f64> = old_polys.iter().map(|p| grid_area(p)).collect();
+    let new_areas: Vec<f64> = new_polys.iter().map(|p| grid_area(p)).collect();
 
     // Pairwise overlap (only where the bounding boxes intersect).
     let mut pairs: Vec<(usize, usize, f64)> = Vec::new();
@@ -434,6 +462,15 @@ pub fn classify_rooms(before: &Value, after: &Value, wall_id: &str) -> Result<Va
     let matched = |ov: f64, old_area: f64, new_area: f64| -> bool {
         ov / old_area.max(1.0) >= MATCH_SHARE && ov / new_area.max(1.0) >= MATCH_SHARE
     };
+    // Bidirectional boundary change (both lost and gained area) ⇒ potential seam step.
+    let mut pair_ov: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+    let mut pair_pending: BTreeMap<(usize, usize), bool> = BTreeMap::new();
+    for &(i, j, ov) in &pairs {
+        pair_ov.insert((i, j), ov);
+        let lost = old_areas[i] - ov;
+        let gained = new_areas[j] - ov;
+        pair_pending.insert((i, j), lost > SEAM_STEP_M2 * 1e4 && gained > SEAM_STEP_M2 * 1e4);
+    }
     let pair_info = |i: usize, j: usize, ov: f64| -> Value {
         let old_area = old_areas[i];
         let new_area = new_areas[j];
@@ -467,16 +504,20 @@ pub fn classify_rooms(before: &Value, after: &Value, wall_id: &str) -> Result<Va
             0 => ("vanished", true),
             1 => {
                 let iou = removed_iou[i].values().next().copied().unwrap_or(0.0);
-                ("boundary_change", iou < CONFIDENT_IOU)
+                let j = removed_matches[i][0];
+                ("boundary_change", iou < CONFIDENT_IOU || pair_pending.get(&(i, j)) == Some(&true))
             }
             _ => ("split", true),
         };
         let d = dist_to_wall(&old_polys[i], a, b);
         let (x0, y0, x1, y1) = poly_bbox(&old_polys[i]);
+        let lost_m2 = ((old_areas[i] - ms.iter().map(|(_, ov)| *ov).sum::<f64>()).max(0.0) / 1e6 * 1000.0).round() / 1000.0;
+        let gained_m2 = (ms.iter().map(|(j, ov)| (new_areas[*j] - ov).max(0.0)).sum::<f64>() / 1e6 * 1000.0).round() / 1000.0;
         removed_out.push(json!({
             "id": r["id"], "space_ref": r["space_ref"], "area_m2": r["area_m2"],
             "bbox": [x0, y0, x1, y1], "distance_to_wall_mm": (d * 10.0).round() / 10.0,
             "classification": classification, "pending_confirmation": pending,
+            "lost_m2": lost_m2, "gained_m2": gained_m2,
             "matches": matches,
         }));
     }
@@ -520,7 +561,8 @@ pub fn classify_rooms(before: &Value, after: &Value, wall_id: &str) -> Result<Va
                 if removed_matches[i].len() > 1 {
                     ("split_child", true)
                 } else {
-                    ("boundary_change", iou < CONFIDENT_IOU)
+                    let seam = pair_pending.get(&(i, j)) == Some(&true);
+                    ("boundary_change", iou < CONFIDENT_IOU || seam)
                 }
             }
             _ => ("merge", true),

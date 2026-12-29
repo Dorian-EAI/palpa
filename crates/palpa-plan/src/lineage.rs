@@ -17,7 +17,7 @@
 //! Deliberately a JSON document first: the handoff says to validate the
 //! mapping before introducing SQLite or a `.palpa` container.
 use crate::scene::{
-    overlap_area, poly_area, poly_bbox, poly_of, room_digest, CONFIDENT_IOU, MATCH_SHARE,
+    grid_area, overlap_area, poly_area, poly_bbox, poly_of, room_digest, CONFIDENT_IOU, MATCH_SHARE,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -295,7 +295,7 @@ pub fn map(ledger: &Value, scene: &Value) -> Result<(Value, Value), String> {
         }
         let pp = poly_of(&prev_active[i]);
         let (px0, py0, px1, py1) = poly_bbox(&pp);
-        let pa = poly_area(&pp).max(1.0);
+        let pa = grid_area(&pp).max(1.0);
         for j in 0..n_next {
             if next_used[j] {
                 continue;
@@ -357,12 +357,15 @@ pub fn map(ledger: &Value, scene: &Value) -> Result<(Value, Value), String> {
                 let (i, j) = (comp_prev[0], comp_next[0]);
                 let p = &prev_active[i];
                 let (r, poly, area, d) = &next_rooms[j];
-                let pa = poly_area(&poly_of(p)).max(1.0);
+                let pa = grid_area(&poly_of(p)).max(1.0);
                 let ov = ov_area.get(&(i, j)).copied().unwrap_or(0.0);
                 let iou = iou(ov, pa, *area);
+                // Same bidirectional seam-step rule as scene::classify_rooms:
+                // a 1:1 pair that both loses and gains > 0.01 m² is ambiguous.
+                let seam_step = (pa - ov) > 1e4 && (*area - ov) > 1e4;
                 prev_used[i] = true;
                 next_used[j] = true;
-                if iou >= CONFIDENT_IOU {
+                if iou >= CONFIDENT_IOU && !seam_step {
                     // unambiguous reshape: keep the id and the name, drop boundary confirmation
                     let id = p["id"].as_str().unwrap_or_default().to_string();
                     let name = if r["name"].as_str().is_some_and(|s| !s.is_empty()) {
@@ -404,7 +407,7 @@ pub fn map(ledger: &Value, scene: &Value) -> Result<(Value, Value), String> {
                         "active": true, "needs_review": true, "parents": prev_names,
                     }));
                     r_ambiguous.push(json!({
-                        "kind": "one_to_one_low_iou", "prev": prev_names,
+                        "kind": if seam_step { "bidirectional_seam_step" } else { "one_to_one_low_iou" }, "prev": prev_names,
                         "next": [new_id], "candidates": [{"prev": p["id"], "next_space_ref": r["space_ref"], "iou": (iou * 1000.0).round() / 1000.0}],
                         "needs_review": true,
                     }));
@@ -763,6 +766,58 @@ mod tests {
         assert_eq!(rep4["counts"]["walls_added"], 0);
         assert_eq!(l4["walls"].as_array().unwrap().len(), 1);
         assert_eq!(l4["walls"][0]["id"], "wall#0xA");
+    }
+
+    #[test]
+    fn bidirectional_seam_step_never_carries_a_confirmation() {
+        let w = vec![wall("0xA", json!([[0, 0], [4000, 0]]))];
+        let mut l = init(&scene(
+            "sha1",
+            "rev1",
+            vec![room("a", "room#1", json!([[0,0],[4000,0],[4000,2800],[3800,2800],[3800,3000],[0,3000]]), 11.96)],
+            w.clone(),
+            vec![],
+        ))
+        .unwrap();
+        l["rooms"][0]["name"] = json!("书房");
+        l["rooms"][0]["confirmed"] = json!(true);
+        // NE 200x200 cutout moves to NW: IoU ≈ 0.997, but both lost and gained 0.04 m².
+        let s2 = scene(
+            "sha2",
+            "rev2",
+            vec![room("a2", "room#1", json!([[0,0],[4000,0],[4000,3000],[200,3000],[200,2800],[0,2800]]), 11.96)],
+            w,
+            vec![],
+        );
+        let (l2, rep) = map(&l, &s2).unwrap();
+        assert_eq!(rep["counts"]["rooms_reshaped"], 0);
+        assert_eq!(rep["counts"]["rooms_ambiguous"], 1);
+        assert_eq!(rep["rooms"]["ambiguous"][0]["kind"], "bidirectional_seam_step");
+        assert_eq!(rep["counts"]["confirmations_dropped"], 1);
+        let r = l2["rooms"].as_array().unwrap().iter().find(|r| r["active"] == true).unwrap();
+        assert_ne!(r["id"], "room#1", "ambiguous pair gets a new id");
+        assert_eq!(r["needs_review"], true);
+        assert_eq!(r["name"], "");
+        assert_eq!(r["confirmed"], false);
+        assert_eq!(r["parents"], json!(["room#1"]));
+        // scene classification agrees
+        let cls = crate::scene::classify_rooms(&scene_from_l1(&l), &s2, "wall-s-0xA").unwrap();
+        assert_eq!(cls["summary"]["removed_rooms"], 1);
+        assert_eq!(cls["removed"][0]["classification"], "boundary_change");
+        assert_eq!(cls["removed"][0]["pending_confirmation"], true);
+    }
+
+    /// Build a scene-like object carrying the polygon of a ledger for classification checks.
+    fn scene_from_l1(l: &Value) -> Value {
+        let walls: Vec<Value> = l["walls"].as_array().unwrap().iter().map(|w| json!({
+            "id": format!("wall-s-{}", w["handle"].as_str().unwrap_or("")),
+            "handle": w["handle"], "axis": w["axis"], "left_mm": w["left_mm"], "right_mm": w["right_mm"],
+        })).collect();
+        let rooms: Vec<Value> = l["rooms"].as_array().unwrap().iter().filter(|r| r["active"] == true).map(|r| json!({
+            "id": format!("room-s-{}", r["id"].as_str().unwrap_or("")),
+            "space_ref": r["space_ref"], "area_m2": r["area_m2"], "polygon": r["polygon"],
+        })).collect();
+        json!({"walls": walls, "openings": [], "rooms": rooms})
     }
 
 }

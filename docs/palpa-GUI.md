@@ -456,3 +456,10 @@ python3 tools/arx/winres.py strings out/arx/sys24x64/tch_kerncmd.arx --json out/
 - 列表与定位：摘要行（不变/旧边界/新边界/待确认/异常/rev 前 8 位）；旧/新边界行（房号、面积、分类、匹配 IoU）+ 场景问题列表（前 60 条），每行「定位」把视图框到该 bbox（`pending_view`）。「清除叠图」删除全部预览图元并清空结果。
 - 生命周期：`SceneReviewState` 进 `DocStash` 随页签保存/恢复；保存 DWG、导出 DXF、关闭保存、任何构件编辑前先 `clear_scene_preview_overlay()`，叠图不会进入 DWG/DXF，也不会被「仅画布图元」披露误计。
 - 演示钩子：`PALPA_GUI_DEMO=scene_check` → `SCENE-CHECK preview_ok=true removed=5 added=5 pending=0 overlay_entities=160 in_drawing=160 issues=101 cleared=true rev=fa7a3379 after=aa871a68 -> PASS`；`scene_show` 保留叠图。`undo_check`、`close_check` 仍 PASS。测试 **225 passed / 0 failed / 0 warnings**。
+
+### 十六版（2026-12-29）：原位改动披露 + 关闭弹窗分支验证 + 双向台阶自动待确认
+
+- **原位修改检测（补齐 GUI-UX-ROUND3 §8）**：`live::uncaptured_canvas_entities` 对同句柄标准实体（Line / LwPolyline / Circle / Arc / Text / MText）比较画布与原生 `CadDocument` 的几何签名；handle 不变但画布几何已改时按「`{图层}（原位改动）`」计入披露（保存状态、关闭弹窗、仅画布统计），不再把「画布已改、DWG 副本仍是旧几何」静默放过。`live.rs` 单测覆盖同句柄相同几何=不报、不同几何=报。
+- **关闭弹窗取消/不保存自动化验证（补齐 ROUND3 §8）**：`PALPA_GUI_DEMO=close_cancel_check` → `CLOSE-CANCEL-CHECK dirty=true pending_ok=true docs_after=1 -> PASS`（取消后页签仍脏且保持打开）；`close_discard_check` → `CLOSE-DISCARD-CHECK dirty=true pending_ok=true docs_after=0 -> PASS`（不保存并关闭，队列继续）。`close_check` / `undo_check` / `scene_check` 仍 PASS。
+- **场景复核双向台阶规则**：`scene::classify_rooms` 与 `lineage` 统一：1:1 高 IoU（≥0.8）但**同时失去与新增 > 0.01 m²**（墙端接缝台阶）也标 `pending_confirmation`，`review.json` 输出 `lost_m2`/`gained_m2`；`0xFF9E5` 案例的 `room#7` 自动橙圈待确认（`pending=2` 行，同一房间对旧/新），`lineage` 该房间不再沿用 ID/名称/确认（`bidirectional_seam_step`、`needs_review`）。重叠栅格加密到最长边 /240、步长 ≥5 mm。
+- 验证：`cargo test --workspace --locked --offline` **226 passed / 0 failed / 0 warnings**。

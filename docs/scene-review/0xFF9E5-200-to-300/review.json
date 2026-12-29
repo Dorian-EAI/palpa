@@ -17,10 +17,10 @@
           {
             "area_m2": 19.9,
             "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-71bb64bb2b8875ab2d56b43ad9558051b8776ab559ed9b9d2faead4da2951b80",
-            "iou": 0.994,
-            "overlap_frac_new": 0.998,
-            "overlap_frac_old": 0.995,
-            "overlap_m2": 19.8,
+            "iou": 0.996,
+            "overlap_frac_new": 1.0,
+            "overlap_frac_old": 0.996,
+            "overlap_m2": 19.86,
             "space_ref": "room#2"
           }
         ],
@@ -42,14 +42,14 @@
           {
             "area_m2": 6.21,
             "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-aea7db9f9931f0eec9ed1805fd7a52e8cf9c61ac61cfd1a729b95243422849c3",
-            "iou": 0.985,
-            "overlap_frac_new": 0.995,
+            "iou": 0.987,
+            "overlap_frac_new": 0.996,
             "overlap_frac_old": 0.991,
             "overlap_m2": 6.15,
             "space_ref": "room#7"
           }
         ],
-        "pending_confirmation": false,
+        "pending_confirmation": true,
         "space_ref": "room#7"
       },
       {
@@ -140,15 +140,17 @@
         ],
         "classification": "boundary_change",
         "distance_to_wall_mm": 100.8,
+        "gained_m2": 0.0,
         "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-71bb64bb2b8875ab2d56b43ad9558051b8776ab559ed9b9d2faead4da2951b80",
+        "lost_m2": 0.077,
         "matches": [
           {
             "area_m2": 19.835,
             "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-2911734e52f1dfb450e8941f70e380aa74212708e9b0d2f52b40510a8b5d342f",
-            "iou": 0.994,
-            "overlap_frac_new": 0.998,
-            "overlap_frac_old": 0.995,
-            "overlap_m2": 19.8,
+            "iou": 0.996,
+            "overlap_frac_new": 1.0,
+            "overlap_frac_old": 0.996,
+            "overlap_m2": 19.86,
             "space_ref": "room#2"
           }
         ],
@@ -165,19 +167,21 @@
         ],
         "classification": "boundary_change",
         "distance_to_wall_mm": 99.2,
+        "gained_m2": 0.025,
         "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-aea7db9f9931f0eec9ed1805fd7a52e8cf9c61ac61cfd1a729b95243422849c3",
+        "lost_m2": 0.059,
         "matches": [
           {
             "area_m2": 6.185,
             "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-28ea10824ab4757998303fba2d279875cb1156b6a8569d79f3808de50bbe331f",
-            "iou": 0.985,
-            "overlap_frac_new": 0.995,
+            "iou": 0.987,
+            "overlap_frac_new": 0.996,
             "overlap_frac_old": 0.991,
             "overlap_m2": 6.15,
             "space_ref": "room#7"
           }
         ],
-        "pending_confirmation": false,
+        "pending_confirmation": true,
         "space_ref": "room#7"
       },
       {
@@ -190,7 +194,9 @@
         ],
         "classification": "boundary_change",
         "distance_to_wall_mm": 141.3,
+        "gained_m2": 0.0,
         "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-ab18305e9d5afc22a012239449b2c868a5ba56a21bfdc7c7189812cc73ca98b3",
+        "lost_m2": 0.0,
         "matches": [
           {
             "area_m2": 6.16,
@@ -215,7 +221,9 @@
         ],
         "classification": "boundary_change",
         "distance_to_wall_mm": 141.5,
+        "gained_m2": 0.0,
         "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-6efe88ccd22fd094cf3d9496bc68de992a23598081948b99d592c4593b41cba4",
+        "lost_m2": 0.0,
         "matches": [
           {
             "area_m2": 0.55,
@@ -240,7 +248,9 @@
         ],
         "classification": "boundary_change",
         "distance_to_wall_mm": 99.2,
+        "gained_m2": 0.0,
         "id": "room-aa543055303959c419c63b22240b52f43fb521672b645923364e2b10a438f58a-96999ddb02dc645af4b4e6ab970c786fb07fe0d02beab1adb383f207315be50a",
+        "lost_m2": 0.01,
         "matches": [
           {
             "area_m2": 0.53,
@@ -265,7 +275,7 @@
       "merge": 0,
       "merge_part": 0,
       "new_unmatched": 0,
-      "pending_confirmation": 0,
+      "pending_confirmation": 2,
       "removed_rooms": 5,
       "split": 0,
       "split_child": 0,

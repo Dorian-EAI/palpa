@@ -49,10 +49,13 @@ fn t1_ledger_survives_save_as_and_wall_resize() {
     assert_eq!(rep3["counts"]["walls_changed"], 1);
     assert_eq!(rep3["walls"]["changed"][0]["id"], "wall#0xFF9E5");
     assert_eq!(rep3["counts"]["rooms_unchanged"], 28);
-    assert_eq!(rep3["counts"]["rooms_reshaped"], 5);
+    // 0xFF9E5 room#7 has a bidirectional 200x200 mm seam step: ambiguous,
+    // flagged needs_review, no id carry; the other 4 rooms are clean reshapes.
+    assert_eq!(rep3["counts"]["rooms_reshaped"], 4);
+    assert_eq!(rep3["counts"]["rooms_ambiguous"], 1);
+    assert_eq!(rep3["counts"]["needs_review"], 1);
     assert_eq!(rep3["counts"]["rooms_split"], 0);
     assert_eq!(rep3["counts"]["rooms_merged"], 0);
-    assert_eq!(rep3["counts"]["rooms_ambiguous"], 0);
     assert_eq!(rep3["counts"]["rooms_added"], 0);
     assert_eq!(rep3["counts"]["rooms_retired"], 0);
     assert_eq!(rep3["counts"]["openings_unchanged"], 40);

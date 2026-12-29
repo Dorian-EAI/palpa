@@ -680,7 +680,7 @@ impl PalpaWindow {
                             .and_then(|st| st.doc.space(&palpa_cad::doc::Space::Model).map(|s| s.get(palpa_cad::doc::Handle(*h)).is_none()))
                             .unwrap_or(false)
                     });
-                let ok = preview_ok && removed == 5 && added == 5 && pending == 0 && !handles.is_empty() && in_drawing == handles.len() && cleared && issues > 0;
+                let ok = preview_ok && removed == 5 && added == 5 && pending == 2 && !handles.is_empty() && in_drawing == handles.len() && cleared && issues > 0;
                 let msg = format!(
                     "SCENE-CHECK preview_ok={preview_ok} removed={removed} added={added} pending={pending} overlay_entities={} in_drawing={in_drawing} issues={issues} cleared={cleared} rev={} after={} -> {}",
                     handles.len(),
@@ -948,6 +948,48 @@ impl PalpaWindow {
                 let msg = format!(
                     "UNDO-CHECK applied={applied} changed={changed} undo_ok={undo_ok} disk_undo_ok={disk_undo_ok} redo_ok={redo_ok} -> {}",
                     if applied && changed && undo_ok && disk_undo_ok && redo_ok { "PASS" } else { "FAIL" }
+                );
+                eprintln!("{msg}");
+                self.status = msg.clone();
+                self.push_history(msg);
+            }
+            "close_cancel_check" | "close_discard_check" => {
+                // GUI-UX-ROUND3 §8: automated verification of the Cancel and
+                // Discard branches of our own close-prompt takeover.
+                let discard = kind == "close_discard_check";
+                let Some(i) = self.objects.iter().position(|o| o.class == "TCH_WALL" && o.wall.is_some()) else {
+                    eprintln!("CLOSE-{}-CHECK FAIL: no wall", if discard { "DISCARD" } else { "CANCEL" });
+                    return;
+                };
+                let mut p = tianz_ui::WallParams::from_selection(Some(&self.objects[i]));
+                p.left = 280.0;
+                p.right = 280.0;
+                p.height = 3300.0;
+                let pre = self.capture_native_snap();
+                let applied = tianz_ui::apply_dialog(&tianz_ui::ActiveDialog::Wall(p), &mut self.objects[i]).is_ok();
+                if applied {
+                    self.after_object_edited_with_pre(Some(i), Some(pre));
+                }
+                let active = self.editor.session.active;
+                let dirty = self.editor.session.docs.get(active).is_some_and(|d| d.is_dirty());
+                let title = self.editor.session.docs.get(active).map(|d| d.title.clone()).unwrap_or_default();
+                self.editor.request_close(Some(active));
+                let prompt = self.editor.close_prompt().map(str::to_string);
+                self.take_close_prompt();
+                let pending_ok = self.pending_close.is_some() && self.editor.closing.is_none();
+                self.handle_close_action(if discard { CloseAction::Discard } else { CloseAction::Cancel });
+                let docs_after = self.editor.session.docs.len();
+                let ok = applied
+                    && dirty
+                    && prompt.as_deref() == Some(title.as_str())
+                    && pending_ok
+                    && self.pending_close.is_none()
+                    && self.editor.closing.is_none()
+                    && if discard { docs_after == 0 } else { docs_after == 1 };
+                let tag = if discard { "CLOSE-DISCARD-CHECK" } else { "CLOSE-CANCEL-CHECK" };
+                let msg = format!(
+                    "{tag} dirty={dirty} pending_ok={pending_ok} docs_after={docs_after} -> {}",
+                    if ok { "PASS" } else { "FAIL" }
                 );
                 eprintln!("{msg}");
                 self.status = msg.clone();
@@ -1950,7 +1992,7 @@ impl PalpaWindow {
         let save_hint = if has_cad && uncaptured == 0 {
             "保存：写出一份新的 DWG 副本（原生 TCH 改写 + 全部画布图元；不覆盖原图）"
         } else if has_cad {
-            "保存：导出新的 DXF（画布含仅画布图元，DWG 副本覆盖不到；DXF 才能全部保留）"
+            "保存：导出新的 DXF（画布含仅画布或同句柄原位改动图元，DWG 副本覆盖不到；DXF 才能全部保留）"
         } else {
             "保存：导出新的 DXF（该页签无原生 DWG，只含画布几何）"
         };
@@ -1972,7 +2014,7 @@ impl PalpaWindow {
                         .collect();
                     ui.label(
                         egui::RichText::new(format!(
-                            "仅画布图元（不写入 DWG 副本）：{}",
+                            "仅画布/原位改动图元（未按画布当前几何写入 DWG 副本）：{}",
                             detail.join("、")
                         ))
                         .small()
@@ -2062,7 +2104,7 @@ impl PalpaWindow {
             "dwg" => {
                 if !(has_cad && uncaptured == 0) {
                     Err(
-                        "当前页签无法写完整 DWG 副本（无原生文档或画布含仅画布图元），请改用 .dxf 文件名保存"
+                        "当前页签无法写完整 DWG 副本（无原生文档或画布含仅画布/原位改动图元），请改用 .dxf 文件名保存"
                             .into(),
                     )
                 } else {
@@ -2191,7 +2233,7 @@ impl PalpaWindow {
         }
         let detail: Vec<String> = by.iter().take(6).map(|(l, c)| format!("{l}×{c}")).collect();
         format!(
-            "；注意：画布另有 {n} 个仅画布图元（{}）不会写入 DWG 副本，需保留请用「导出 DXF」",
+            "；注意：画布有 {n} 个仅画布或同句柄原位改动图元（{}）未按当前画布几何写入 DWG 副本，需保留请用「导出 DXF」",
             detail.join("、")
         )
     }

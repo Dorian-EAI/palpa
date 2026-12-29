@@ -10,11 +10,11 @@
 |---|---|---|
 | 墙 | `wall#<handle>` | DWG 句柄跨另存/编辑稳定；几何（axis/left/right）变化记 `changed`，消失记 `retired`（ledger 保留 `active:false`），同句柄再现仍复用原 ID |
 | 洞口 | `opening#<handle>` | 同上；比较 kind/center/width/rotation/host |
-| 房间 | `room#<n>`（一次性分配） | ① 边界摘要完全相同（忽略起点/绕向）→ 同 ID，携带 `name`/`confirmed`/`excluded`；② 剩余房间做重叠图（同一套栅格 IoU，份额 ≥ 0.15）：唯一 1:1 且 IoU ≥ 0.8 → **reshape**，保留 ID 与 `name`/`excluded`，但 **丢弃 `confirmed`**（被确认的边界已不存在，计入 `confirmations_dropped`）；③ 1→N **split**、N→1 **merge**、1:1 低 IoU、多对多 → **新 ID**，记 `parents`，`needs_review:true`，**不继承任何人工确认/名称**；④ 无匹配 → 新增；旧房间退役但保留在 ledger（谱系） |
+| 房间 | `room#<n>`（一次性分配） | ① 边界摘要完全相同（忽略起点/绕向）→ 同 ID，携带 `name`/`confirmed`/`excluded`；② 剩余房间做重叠图（同一套栅格 IoU，份额 ≥ 0.15）：唯一 1:1 且 IoU ≥ 0.8 且**非双向接缝台阶**（失去与新增面积均 ≤ 0.01 m²）→ **reshape**，保留 ID 与 `name`/`excluded`，但 **丢弃 `confirmed`**（被确认的边界已不存在，计入 `confirmations_dropped`）；③ 1→N **split**、N→1 **merge**、1:1 低 IoU、双向接缝台阶（`bidirectional_seam_step`）、多对多 → **新 ID**，记 `parents`，`needs_review:true`，**不继承任何人工确认/名称**；④ 无匹配 → 新增；旧房间退役但保留在 ledger（谱系） |
 
 - 房间条目在 ledger 中保留多边形（重叠匹配需要）与边界摘要；`space_ref` 随新场景更新（房号重排只改引用，不改 ID）。
 - CLI：`palpa lineage init <scene.json> --out ledger.json`（首代）与 `palpa lineage map <ledger.json> <scene.json> --out new.json [--report r.json]`（打印 `counts`：各状态数量、`confirmations_carried/dropped`、`needs_review`）。
-- 实测（`t1-src` 场景 → 加厚后场景）：`walls unchanged 145 changed 1`（`wall#0xFF9E5`），`rooms unchanged 28 reshaped 5`（`split/merged/ambiguous/added/retired` 全 0），`openings unchanged 40`；另存（仅改源摘要）映射：33 房间、146 墙、40 洞口全部 `unchanged`，ID 不变。
+- 实测（`t1-src` 场景 → 加厚后场景）：`walls unchanged 145 changed 1`（`wall#0xFF9E5`），`rooms unchanged 28 reshaped 4 ambiguous 1`（`room#7` 东端双向接缝台阶，`needs_review 1`；`split/merged/added/retired` 全 0），`openings unchanged 40`；另存（仅改源摘要）映射：33 房间、146 墙、40 洞口全部 `unchanged`，ID 不变。
 - 测试（`cargo test`）：`lineage` 4 项单测（重排+另存保留 ID 与名称；split/merge/低 IoU 不继承确认；reshape 保留 ID/名称但丢弃边界确认；墙句柄改动/退役/再现）+ `crates/palpa-edit/tests/lineage_real.rs` 真实样图（另存 33 不变 → 加厚 28 不变 + 5 reshape，33 个稳定 ID 无重复无缺号）。
 
 ## 2. MCP 按对象与范围查询（`cad_scene` 扩展）
@@ -49,12 +49,12 @@
 - **叠图**：在活动画布上新增 `PALPA_PREVIEW_OLD`（红，旧边界多边形边）、`PALPA_PREVIEW_NEW`（蓝，新边界）、`PALPA_PREVIEW_PENDING`（橙，待确认新边界）、`PALPA_PREVIEW_WALL`（橙，加厚后墙脚）四条图层的线段；只进 `Drawing`，不进 `cad_doc`、不推 undo、不写 DWG；预演后自动框到变化区域。
 - **列表与定位**：摘要行（不变/旧边界/新边界/待确认/异常/rev 前 8 位）；旧边界行 `旧 #N 面积 [分类] → 匹配新房间 IoU`、新边界行 `新 #N 面积 [分类] ← 匹配旧房间 IoU`、场景问题列表（前 60 条，其余提示用 `cad_scene view=issues`）；每行「定位」按钮把视图框到该 bbox（`pending_view`）。
 - **清理与不泄漏**：`清除叠图` 删除全部预览图元并清空结果；页签切换时 `scene_review` 随 `DocStash` 随页签走（预览图元留在该页签的 Drawing 里）；保存 DWG / 导出 DXF / 关闭保存 / 任何构件编辑（`after_object_edited_with_pre`）前先 `clear_scene_preview_overlay()`，因此叠图不会进入 DWG/DXF，也不会被「仅画布图元」披露误计。
-- **演示钩子**：`PALPA_GUI_DEMO=scene_check` → `SCENE-CHECK preview_ok=true removed=5 added=5 pending=0 overlay_entities=160 in_drawing=160 issues=101 cleared=true rev=fa7a3379 after=aa871a68 -> PASS`（`rev`/`after` 与 `cad_scene` 预演一致）；`scene_show` 保留叠图在屏幕上。`undo_check`、`close_check` 仍 PASS。
+- **演示钩子**：`PALPA_GUI_DEMO=scene_check` → `SCENE-CHECK preview_ok=true removed=5 added=5 pending=2 overlay_entities=160 in_drawing=160 issues=101 cleared=true rev=fa7a3379 after=aa871a68 -> PASS`（`rev`/`after` 与 `cad_scene` 预演一致）；`scene_show` 保留叠图在屏幕上。`undo_check`、`close_check` 仍 PASS。
 - 截图：本轮未留 GUI 截图（`screencapture` 会抓到用户其它窗口，已删除误抓文件）；证据为上述 `SCENE-CHECK` 输出与 `out/scene-review-*` 的叠图 SVG。
 
 ## 4. 验证汇总与限制
 
-- `cargo test --workspace --locked --offline`：**225 passed / 0 failed / 0 warnings**（新增 `lineage` 4、`lineage_real` 1、`scene` 查询 2；此前 218）。
+- `cargo test --workspace --locked --offline`：**226 passed / 0 failed / 0 warnings**（新增 `lineage` 5、`lineage_real` 1、`scene` 查询 2；此前 218）。
 - `python3 tools/check-scene-mcp.py` PASS；`python3 tools/check-edit-mcp.py` PASS；`python3 tools/check-scene-query.py --check docs/scene-query-regression.json` PASS（8 次查询字节合计 345,939 与样例一致）；`node tools/check-scene.mjs` PASS。
 - 限制：
   - ledger 是单文件 JSON，无并发锁/事务；`generation` 单调递增；尚无 SQLite/`.palpa` 容器；旧 ledger 未做迁移。
