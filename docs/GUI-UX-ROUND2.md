@@ -39,7 +39,7 @@ UNDO-CHECK applied=true changed=true undo_ok=true disk_undo_ok=true redo_ok=true
 ## 已知边界（如实列出）
 
 - **内存开销**：每个可撤销的画布/原生编辑在日志里保存一份 `cad_doc` 全量克隆（`objects` 也已克隆）。样例图（t1-src 259 对象 / space-base 352 对象，~0.4 MB DWG）下可接受；大图 + 几十步撤销会显著吃内存。没有设上限：超限丢弃旧快照会让更早的撤销静默不一致，宁可保留（后续可换增量记录）。
-- **`undoctl` marks / 撤销分组**：引擎的 marks 截断或 `Control::None/One` 清栈只同步截断日志，不恢复原生状态（这类操作 Rare，且 CADCraft 自己也会丢画布快照，行为一致）。
+- **`undoctl` marks / 撤销分组**：引擎的 marks 截断或 `Control::None/One` 清栈只同步截断日志，不恢复原生状态（这类操作 Rare，且 CADCraft 自己也会丢画布快照，行为一致）。ROUND3 更正：`UNDO Back`/撤销标记在引擎里循环调用 `session.undo()`，日志本来就能逐级恢复；ROUND3 另补了 `Control::One` 清栈处理与 32 步内存上限。
 - **原生-only 撤消条目**：用 `edit_drawing_tx(|_| true)` 推一条「同画布」的 undo 条目，所以 Ctrl+Z 会先经过它（视觉无变化，但原生对象回滚）。
 - **`sym_instances` 纳入快照**：符号/标高操作的撤销会一并恢复符号实例记录；`sym_instances` 的还原只覆盖本 tab 的列表，画布上的几何由引擎快照恢复。
 - **关闭确认里的 Save 分支**仍未接管（CADCraft `closing.rs` 的 `Choice::Save` 同步检查 `!is_dirty()`，而 `pick_save` 返回 `None`）：第一次仍可能提示 "was not saved; it stays open"，下一帧 Palpa 才真正落盘。见 ROUND1 未做清单。

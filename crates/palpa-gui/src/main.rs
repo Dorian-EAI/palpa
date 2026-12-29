@@ -183,8 +183,8 @@ struct DocStash {
     room_accum: Option<Vec<(usize, f64, String)>>,
     mono_backup: Option<Vec<(String, palpa_cad::doc::color::Color)>>,
     native_qe: NativeQeState,
-    undo_native: Vec<Option<NativeSnap>>,
-    redo_native: Vec<Option<NativeSnap>>,
+    undo_native: Vec<JournalSlot>,
+    redo_native: Vec<JournalSlot>,
 }
 
 /// Signature of every planning parameter that feeds `palpa_plan::solve`.
@@ -249,6 +249,34 @@ struct NativeSnap {
     change_log: Vec<serde_json::Value>,
     native_patch_count: usize,
     sym_instances: Vec<crate::symbols::SymInstance>,
+}
+
+/// One slot of the native undo/redo journal (parallel to CADCraft's stacks).
+enum JournalSlot {
+    /// Native state at the undo end of that step — Undo restores it / Redo re-applies it.
+    Snap(NativeSnap),
+    /// Engine-side step (CADCraft's own command): native state untouched.
+    Engine,
+    /// Snapshot dropped by the memory cap: this step cannot restore native
+    /// state; the user is warned when walking over it.
+    Evicted,
+}
+
+/// Max live `NativeSnap`s kept per tab; older ones become `Evicted`.
+const NATIVE_UNDO_CAP: usize = 32;
+
+/// A CADCraft close request taken over from the engine (`closing.rs` prompt):
+/// Palpa shows its own save / discard / cancel modal instead.
+struct PendingClose {
+    closing: cadcraft_ui_egui::closing::Closing,
+    title: String,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum CloseAction {
+    Save,
+    Discard,
+    Cancel,
 }
 
 /// Canvas edit transaction with native-state journalling (P0-C).
@@ -333,9 +361,18 @@ struct PalpaWindow {
     /// Native open/save requests recorded by `filedlg::FileBridge`.
     file_bridge: crate::filedlg::FileBridge,
     /// Native-state journal parallel to the active tab's CADCraft undo stack.
-    undo_native: Vec<Option<NativeSnap>>,
+    undo_native: Vec<JournalSlot>,
     /// Native-state journal parallel to the active tab's CADCraft redo stack.
-    redo_native: Vec<Option<NativeSnap>>,
+    redo_native: Vec<JournalSlot>,
+    /// CADCraft close request taken over from the engine; our own modal asks
+    /// 保存副本并关闭 / 不保存并关闭 / 取消.
+    pending_close: Option<PendingClose>,
+    /// Tab uid of the latest plan preview (gets a "（过期）" title suffix when stale).
+    plan_preview_uid: Option<u64>,
+    /// 精简布局：收起 CADCraft 自带工具集/图层特性面板并收窄外栏.
+    compact: bool,
+    /// `PALPA_GUI_LAYOUT_PROBE` already printed.
+    layout_probe_done: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -412,6 +449,8 @@ impl eframe::App for PalpaWindow {
         // A tab may have been switched by the engine since the last frame.
         self.sync_active_tab();
         self.sync_undo_state();
+        // Take over CADCraft's close prompt before editor.ui draws it.
+        self.take_close_prompt();
         if ctx.input(|i| i.key_pressed(egui::Key::F2)) {
             self.show_history = !self.show_history;
         }
@@ -442,6 +481,19 @@ impl eframe::App for PalpaWindow {
         // CADCraft handles its own Undo/Redo (Ctrl+Z, menu, command line) inside
         // `editor.ui`: bring the native state along with the canvas it restored.
         self.sync_undo_state();
+        if !self.layout_probe_done && std::env::var("PALPA_GUI_LAYOUT_PROBE").is_ok() {
+            if let Some(xf) = self.editor.canvas.xf {
+                let total = ctx.content_rect().width().max(1.0);
+                eprintln!(
+                    "LAYOUT-PROBE canvas={:.0} total={:.0} ratio={:.3} compact={}",
+                    xf.rect.width(),
+                    total,
+                    xf.rect.width() / total,
+                    self.compact
+                );
+                self.layout_probe_done = true;
+            }
+        }
         // Re-apply framing view for a few frames after editor.ui so CADCraft's
         // tab-switch view restore cannot clobber a freshly opened tab's framing.
         if let Some((cx, cy, w, h, mut left)) = self.pending_view.take() {
@@ -504,6 +556,7 @@ impl eframe::App for PalpaWindow {
         self.ask_window(&ctx);
         self.tool_dialog_window(&ctx);
         self.info_window(&ctx);
+        self.close_prompt_window(&ctx);
     }
 }
 
@@ -771,6 +824,79 @@ impl PalpaWindow {
                 let msg = format!(
                     "UNDO-CHECK applied={applied} changed={changed} undo_ok={undo_ok} disk_undo_ok={disk_undo_ok} redo_ok={redo_ok} -> {}",
                     if applied && changed && undo_ok && disk_undo_ok && redo_ok { "PASS" } else { "FAIL" }
+                );
+                eprintln!("{msg}");
+                self.status = msg.clone();
+                self.push_history(msg);
+            }
+            "close_check" => {
+                // Close-prompt takeover: dirty the tab with a real Palpa edit,
+                // request close, take the engine prompt, save a DWG copy to a
+                // temp path; the tab must close and the copy must decode with
+                // the edited wall faces.
+                let Some(i) = self
+                    .objects
+                    .iter()
+                    .position(|o| o.class == "TCH_WALL" && o.wall.is_some())
+                else {
+                    eprintln!("CLOSE-CHECK FAIL: startup drawing has no wall");
+                    return;
+                };
+                let sel = Some(i);
+                let wall_handle = self.objects[i].handle.clone();
+                let mut p = tianz_ui::WallParams::from_selection(Some(&self.objects[i]));
+                p.left = 280.0;
+                p.right = 280.0;
+                p.height = 3300.0;
+                let pre = self.capture_native_snap();
+                let applied = tianz_ui::apply_dialog(&tianz_ui::ActiveDialog::Wall(p), &mut self.objects[i]).is_ok();
+                if applied {
+                    self.after_object_edited_with_pre(sel, Some(pre));
+                }
+                let want_h = self.objects[i].wall.as_ref().map(|w| w.height).unwrap_or(0.0);
+                let active = self.editor.session.active;
+                let dirty = self.editor.session.docs.get(active).is_some_and(|d| d.is_dirty());
+                let title = self.editor.session.docs.get(active).map(|d| d.title.clone()).unwrap_or_default();
+                self.editor.request_close(Some(active));
+                let prompt = self.editor.close_prompt().map(str::to_string);
+                self.take_close_prompt();
+                let pending_ok = self.pending_close.is_some() && self.editor.closing.is_none();
+                let Some(pc) = self.pending_close.take() else {
+                    eprintln!("CLOSE-CHECK FAIL: engine prompt was not taken over (prompt={prompt:?})");
+                    return;
+                };
+                let tmp = std::env::temp_dir().join(format!("palpa_close_check_{}.dwg", std::process::id()));
+                let _ = std::fs::remove_file(&tmp);
+                let _ = std::fs::remove_file(tmp.with_extension("changes.json"));
+                self.close_with_save_to(pc, tmp.clone());
+                let saved_ok = tmp.exists();
+                // The edited wall height (3300 mm, 0x3d) must decode back from the
+                // saved copy under the same handle; the original was 3000.
+                let reloaded_faces = tianz::load(&tmp)
+                    .map(|l| {
+                        l.iter().any(|o| {
+                            o.handle == wall_handle
+                                && o.class == "TCH_WALL"
+                                && o.wall
+                                    .as_ref()
+                                    .is_some_and(|w| (w.height - want_h).abs() < 0.6 && want_h > 3001.0)
+                        })
+                    })
+                    .unwrap_or(false);
+                let docs_after = self.editor.session.docs.len();
+                let _ = std::fs::remove_file(&tmp);
+                let _ = std::fs::remove_file(tmp.with_extension("changes.json"));
+                let ok = applied
+                    && dirty
+                    && prompt.as_deref() == Some(title.as_str())
+                    && pending_ok
+                    && saved_ok
+                    && reloaded_faces
+                    && docs_after == 0;
+                let msg = format!(
+                    "CLOSE-CHECK applied={applied} dirty={dirty} prompt_ok={} pending_ok={pending_ok} saved_ok={saved_ok} reloaded_faces={reloaded_faces} docs_after={docs_after} -> {}",
+                    prompt.as_deref() == Some(title.as_str()),
+                    if ok { "PASS" } else { "FAIL" }
                 );
                 eprintln!("{msg}");
                 self.status = msg.clone();
@@ -1458,7 +1584,7 @@ impl PalpaWindow {
     /// - redo (redo shrinks, undo grows): re-apply those snapshots;
     /// - cleared stacks / undo marks: forget journal entries without restoring;
     /// - engine-pushed entries (CADCraft's own commands) keep native state and
-    ///   get a `None` slot.
+    ///   get an `Engine` slot.
     fn sync_undo_state(&mut self) {
         let (u, r) = match self.editor.session.state() {
             Ok(st) => (st.undo.len(), st.redo.len()),
@@ -1466,22 +1592,31 @@ impl PalpaWindow {
         };
         while self.undo_native.len() > u && self.redo_native.len() < r {
             match self.undo_native.pop() {
-                Some(Some(snap)) => {
+                Some(JournalSlot::Snap(snap)) => {
                     let cur = self.capture_native_snap();
                     self.restore_native_snap(snap);
-                    self.redo_native.push(Some(cur));
+                    self.redo_native.push(JournalSlot::Snap(cur));
                 }
-                Some(None) | None => self.redo_native.push(None),
+                Some(JournalSlot::Evicted) => {
+                    self.note_evicted_undo();
+                    self.redo_native.push(JournalSlot::Evicted);
+                }
+                Some(JournalSlot::Engine) | None => self.redo_native.push(JournalSlot::Engine),
             }
         }
         while self.redo_native.len() > r && self.undo_native.len() < u {
             match self.redo_native.pop() {
-                Some(Some(snap)) => {
+                Some(JournalSlot::Snap(snap)) => {
                     let cur = self.capture_native_snap();
                     self.restore_native_snap(snap);
-                    self.undo_native.push(Some(cur));
+                    self.undo_native.push(JournalSlot::Snap(cur));
+                    self.evict_old_native_snaps();
                 }
-                Some(None) | None => self.undo_native.push(None),
+                Some(JournalSlot::Evicted) => {
+                    self.note_evicted_redo();
+                    self.undo_native.push(JournalSlot::Evicted);
+                }
+                Some(JournalSlot::Engine) | None => self.undo_native.push(JournalSlot::Engine),
             }
         }
         if self.undo_native.len() > u {
@@ -1491,10 +1626,49 @@ impl PalpaWindow {
             self.redo_native.truncate(r);
         }
         while self.undo_native.len() < u {
-            self.undo_native.push(None);
+            self.undo_native.push(JournalSlot::Engine);
         }
         while self.redo_native.len() < r {
-            self.redo_native.push(None);
+            self.redo_native.push(JournalSlot::Engine);
+        }
+    }
+
+    fn note_evicted_undo(&mut self) {
+        self.status = format!(
+            "已撤销画布一步；该步超出原生回滚深度（保留最近 {} 步），原生 TCH 修改未能回滚。请核对后再另存",
+            NATIVE_UNDO_CAP
+        );
+        self.push_history(self.status.clone());
+    }
+
+    fn note_evicted_redo(&mut self) {
+        self.status = format!(
+            "已重做画布一步；该步超出原生回滚深度（保留最近 {} 步），原生 TCH 修改未重做",
+            NATIVE_UNDO_CAP
+        );
+        self.push_history(self.status.clone());
+    }
+
+    /// Keep at most `NATIVE_UNDO_CAP` live `NativeSnap`s per tab; the oldest are
+    /// replaced by `Evicted` markers (undoing past them warns instead of silently
+    /// leaving native state newer than the canvas).
+    fn evict_old_native_snaps(&mut self) {
+        let mut snaps = self
+            .undo_native
+            .iter()
+            .filter(|s| matches!(s, JournalSlot::Snap(_)))
+            .count();
+        if snaps <= NATIVE_UNDO_CAP {
+            return;
+        }
+        for slot in self.undo_native.iter_mut() {
+            if snaps <= NATIVE_UNDO_CAP {
+                break;
+            }
+            if matches!(slot, JournalSlot::Snap(_)) {
+                *slot = JournalSlot::Evicted;
+                snaps -= 1;
+            }
         }
     }
 
@@ -1508,9 +1682,15 @@ impl PalpaWindow {
         if self.undo_native.len() == before_len && after == before_len + 1 {
             // The push cleared the redo stack; record the pre-edit native state.
             self.redo_native.clear();
-            self.undo_native.push(Some(pre));
+            self.undo_native.push(JournalSlot::Snap(pre));
+            self.evict_old_native_snaps();
+        } else if after == 1 {
+            // UNDO Control::One: the stack was cleared and now holds only this step.
+            self.redo_native.clear();
+            self.undo_native.clear();
+            self.undo_native.push(JournalSlot::Snap(pre));
         } else {
-            // Undo grouping disabled or marks moved the stack: reconcile generically.
+            // Anything else (control none, marks moved the stack): reconcile generically.
             self.sync_undo_state();
         }
     }
@@ -1610,6 +1790,190 @@ impl PalpaWindow {
         }
     }
 
+    // ── Close prompt takeover: our own save / discard / cancel modal ──────
+
+    /// Take the CADCraft close request (`closing.rs` prompt) over from the
+    /// engine so Palpa's own modal decides what「保存」means.
+    fn take_close_prompt(&mut self) {
+        if self.pending_close.is_some() {
+            // Our modal owns the request; swallow any duplicate engine prompt.
+            if self.editor.closing.is_some() {
+                self.editor.closing = None;
+            }
+            return;
+        }
+        if self.editor.closing.is_none() {
+            return;
+        }
+        let Some(title) = self.editor.close_prompt().map(str::to_string) else {
+            return; // no prompt pending (the engine advances on its own)
+        };
+        if let Some(closing) = self.editor.closing.take() {
+            self.pending_close = Some(PendingClose { closing, title });
+        }
+    }
+
+    fn close_prompt_window(&mut self, ctx: &egui::Context) {
+        let Some(pc) = self.pending_close.as_ref() else {
+            return;
+        };
+        let title = pc.title.clone();
+        let has_cad = self.cad_doc.is_some();
+        let (uncaptured, by_layer) = self.canvas_only_entities();
+        let save_hint = if has_cad && uncaptured == 0 {
+            "保存：写出一份新的 DWG 副本（原生 TCH 改写 + 全部画布图元；不覆盖原图）"
+        } else if has_cad {
+            "保存：导出新的 DXF（画布含仅画布图元，DWG 副本覆盖不到；DXF 才能全部保留）"
+        } else {
+            "保存：导出新的 DXF（该页签无原生 DWG，只含画布几何）"
+        };
+        let mut action: Option<CloseAction> = None;
+        // egui::Modal blocks the rest of the UI while the close question is up,
+        // so the user cannot switch tabs / edit another drawing underneath it.
+        egui::Modal::new(egui::Id::new("palpa_close_prompt")).show(ctx, |ui| {
+                ui.set_width(400.0);
+                tianz_ui::apply_theme(ui);
+                ui.label(egui::RichText::new("关闭确认").strong().color(ACCENT));
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(format!("「{title}」有未保存的修改。")).color(TEXT));
+                ui.label(egui::RichText::new(save_hint).small().color(TEXT_WEAK));
+                if uncaptured > 0 {
+                    let detail: Vec<String> = by_layer
+                        .iter()
+                        .take(6)
+                        .map(|(l, c)| format!("{l}×{c}"))
+                        .collect();
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "仅画布图元（不写入 DWG 副本）：{}",
+                            detail.join("、")
+                        ))
+                        .small()
+                        .color(egui::Color32::from_rgb(0xE5, 0xA5, 0x4E)),
+                    );
+                }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if tianz_ui::primary_button(ui, "保存副本并关闭", true) {
+                        action = Some(CloseAction::Save);
+                    }
+                    if ui.button("不保存并关闭").clicked() {
+                        action = Some(CloseAction::Discard);
+                    }
+                    if ui.button("取消").clicked() {
+                        action = Some(CloseAction::Cancel);
+                    }
+                });
+            });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            action = Some(CloseAction::Cancel);
+        }
+        if let Some(a) = action {
+            self.handle_close_action(a);
+        }
+    }
+
+    fn handle_close_action(&mut self, action: CloseAction) {
+        let Some(pc) = self.pending_close.take() else {
+            return;
+        };
+        match action {
+            CloseAction::Cancel => {
+                self.editor.closing = Some(pc.closing);
+                self.editor.answer_close(cadcraft_ui_egui::closing::Choice::Cancel);
+                self.status = format!("已取消关闭「{}」", pc.title);
+                self.push_history(self.status.clone());
+            }
+            CloseAction::Discard => {
+                self.editor.closing = Some(pc.closing);
+                self.editor.answer_close(cadcraft_ui_egui::closing::Choice::Discard);
+                self.status = format!("不保存并关闭「{}」", pc.title);
+                self.push_history(self.status.clone());
+                self.sync_active_tab();
+                self.sync_undo_state();
+            }
+            CloseAction::Save => self.close_with_save(pc),
+        }
+    }
+
+    /// 「保存副本并关闭」: pick the format by what a copy can actually cover —
+    /// DWG copy when the canvas has no canvas-only entities, else DXF — ask for
+    /// a path, save with verification, mark the drawing saved and let the
+    /// engine's close queue continue.
+    fn close_with_save(&mut self, pc: PendingClose) {
+        let has_cad = self.cad_doc.is_some();
+        let (uncaptured, _) = self.canvas_only_entities();
+        let want_ext = if has_cad && uncaptured == 0 { "dwg" } else { "dxf" };
+        let suggested = self.suggested_save_name(want_ext);
+        let Some(picked) = crate::filedlg::choose_save_file(&suggested) else {
+            // Dialog cancelled → treat as Cancel (the drawing stays open).
+            self.editor.closing = Some(pc.closing);
+            self.editor.answer_close(cadcraft_ui_egui::closing::Choice::Cancel);
+            self.status = format!("已取消保存，「{}」保持打开", pc.title);
+            self.push_history(self.status.clone());
+            return;
+        };
+        let mut path = std::path::PathBuf::from(picked);
+        if path.extension().is_none() {
+            path.set_extension(want_ext);
+        }
+        self.close_with_save_to(pc, path);
+    }
+
+    /// The save half of `close_with_save` with an explicit target path (also
+    /// used by the `close_check` demo hook without opening the native dialog).
+    fn close_with_save_to(&mut self, pc: PendingClose, path: std::path::PathBuf) {
+        let has_cad = self.cad_doc.is_some();
+        let (uncaptured, _) = self.canvas_only_entities();
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        let res: Result<(std::path::PathBuf, String), String> = match ext.as_str() {
+            "dwg" => {
+                if !(has_cad && uncaptured == 0) {
+                    Err(
+                        "当前页签无法写完整 DWG 副本（无原生文档或画布含仅画布图元），请改用 .dxf 文件名保存"
+                            .into(),
+                    )
+                } else {
+                    self.do_save_dwg_to(&path).map(|(p, bytes, _)| {
+                        (p, format!("{:.2} MB", bytes as f64 / 1_048_576.0))
+                    })
+                }
+            }
+            "dxf" => self
+                .do_export_dxf_to(&path)
+                .map(|(p, bytes)| (p, format!("{:.1} KB", bytes as f64 / 1024.0))),
+            other => Err(format!("不支持的保存格式 .{other}：请用 .dwg 或 .dxf")),
+        };
+        match res {
+            Ok((path, size)) => {
+                // The copy covers the whole drawing → tell CADCraft it is clean
+                // and let its close queue continue (Discard just closes now).
+                if let Ok(st) = self.editor.session.state_mut() {
+                    st.saved = st.doc.clone();
+                }
+                self.editor.closing = Some(pc.closing);
+                self.editor.answer_close(cadcraft_ui_egui::closing::Choice::Discard);
+                self.status = format!(
+                    "已保存副本 {}（{size}）并关闭「{}」；原图未改动",
+                    path.display(),
+                    pc.title
+                );
+                self.push_history(self.status.clone());
+                self.sync_active_tab();
+                self.sync_undo_state();
+            }
+            Err(e) => {
+                // Keep the modal up so the user can retry or cancel.
+                self.pending_close = Some(pc);
+                self.status = format!("保存失败：{e}（未关闭）");
+                self.push_history(self.status.clone());
+            }
+        }
+    }
+
     // ── Native open/save requests from the CADCraft menu (P0-A) ────────────
 
     /// Drain the open/save requests recorded by `filedlg::FileBridge` during
@@ -1679,8 +2043,47 @@ impl PalpaWindow {
         }
     }
 
-    /// 另存 DWG to a user-chosen path (never an existing file, never the source).
-    fn save_dwg_copy_to(&mut self, target: &std::path::Path) {
+    /// Canvas model-space entities absent from `cad_doc` / overlay tracking
+    /// (content drawn only with CADCraft's own commands) — not covered by a
+    /// 「另存 DWG」copy.
+    fn canvas_only_entities(&self) -> (usize, Vec<(String, usize)>) {
+        let (Ok(d), Some(cad)) = (self.editor.session.doc(), self.cad_doc.as_ref()) else {
+            return (0, Vec::new());
+        };
+        live::uncaptured_canvas_entities(d, cad, &self.objects, &self.sym_instances)
+    }
+
+    /// Disclosure sentence for save results: whether every canvas entity is
+    /// covered by the DWG copy, or which ones are canvas-only.
+    fn canvas_disclosure(&self) -> String {
+        let (n, by) = self.canvas_only_entities();
+        if n == 0 {
+            return "；画布图元已全部包含/映射，无仅画布内容".to_string();
+        }
+        let detail: Vec<String> = by.iter().take(6).map(|(l, c)| format!("{l}×{c}")).collect();
+        format!(
+            "；注意：画布另有 {n} 个仅画布图元（{}）不会写入 DWG 副本，需保留请用「导出 DXF」",
+            detail.join("、")
+        )
+    }
+
+    /// Suggested non-clobbering name for save dialogs (`<stem>_palpa.<ext>`).
+    fn suggested_save_name(&self, ext: &str) -> String {
+        let stem = self
+            .source_path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "drawing".into());
+        format!("{stem}_palpa.{ext}")
+    }
+
+    /// Write the native DWG copy to `target` (verified by re-read, change-log
+    /// event recorded); no status side effects.
+    fn do_save_dwg_to(
+        &mut self,
+        target: &std::path::Path,
+    ) -> Result<(std::path::PathBuf, u64, std::path::PathBuf), String> {
         let res = match self.cad_doc.as_ref() {
             Some(doc) => {
                 live::save_native_dwg_to(doc, self.source_path.as_deref(), target, &self.change_log)
@@ -1689,48 +2092,92 @@ impl PalpaWindow {
                 "当前未载入原生 DWG 文档（例如来源是 DXF 或方案页签）；请改用「导出 DXF」保存画布几何"
                     .into(),
             ),
+        }?;
+        self.log_event(serde_json::json!({
+            "kind": "save_dwg_copy",
+            "file": res.0.file_name().map(|s| s.to_string_lossy().into_owned()),
+            "bytes": res.1,
+        }));
+        Ok(res)
+    }
+
+    /// Export the canvas DXF to `target` (verified by re-read); no status side effects.
+    fn do_export_dxf_to(
+        &mut self,
+        target: &std::path::Path,
+    ) -> Result<(std::path::PathBuf, u64), String> {
+        let res = match self.editor.session.doc() {
+            Ok(d) => live::export_drawing_dxf_to(d, target),
+            Err(e) => Err(format!("画布文档不可用：{e}")),
         };
-        let msg = match res {
-            Ok((path, bytes, manifest)) => {
-                self.log_event(serde_json::json!({
-                    "kind": "save_dwg_copy",
-                    "file": path.file_name().map(|s| s.to_string_lossy().into_owned()),
-                    "bytes": bytes,
-                }));
-                format!(
-                    "已另存并回读校验通过：{}（{:.2} MB，含修改清单 {}；原图未改动）",
-                    path.display(),
-                    bytes as f64 / 1_048_576.0,
-                    manifest
-                        .file_name()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_default()
-                )
-            }
+        res
+    }
+
+    /// 另存 DWG to a user-chosen path (never an existing file, never the source).
+    fn save_dwg_copy_to(&mut self, target: &std::path::Path) {
+        let msg = match self.do_save_dwg_to(target) {
+            Ok((path, bytes, manifest)) => format!(
+                "已另存并回读校验通过：{}（{:.2} MB，含修改清单 {}；原图未改动）{}",
+                path.display(),
+                bytes as f64 / 1_048_576.0,
+                manifest
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                self.canvas_disclosure()
+            ),
             Err(e) => format!("另存 DWG 失败：{e}"),
         };
         self.push_history(msg.clone());
         self.status = msg;
     }
 
-    /// 导出画布 DXF to a user-chosen path (canvas geometry only, verified by re-read).
+    /// 导出画布 DXF to a user-chosen path (all canvas entities, no native TCH).
     fn export_canvas_dxf_to(&mut self, target: &std::path::Path) {
-        let res = match self.editor.session.doc() {
-            Ok(d) => live::export_drawing_dxf_to(d, target),
-            Err(e) => Err(format!("画布文档不可用：{e}")),
-        };
-        let msg = match res {
-            Ok((path, bytes)) => {
-                self.push_history(format!("导出 DXF：{}", path.display()));
-                format!(
-                    "已导出 DXF 并回读校验：{}（{:.1} KB；仅画布几何，不含原生 TCH 对象）",
-                    path.display(),
-                    bytes as f64 / 1024.0
-                )
-            }
+        let msg = match self.do_export_dxf_to(target) {
+            Ok((path, bytes)) => format!(
+                "已导出 DXF 并回读校验：{}（{:.1} KB；含全部画布图元，不含原生 TCH 对象）",
+                path.display(),
+                bytes as f64 / 1024.0
+            ),
             Err(e) => format!("导出 DXF 失败：{e}"),
         };
+        self.push_history(msg.clone());
         self.status = msg;
+    }
+
+    /// Left-panel「另存 DWG」: native save dialog prefilled with a non-clobbering
+    /// name; cancelling writes nothing (no silent auto-save on macOS).
+    fn save_dwg_copy_dialog(&mut self) {
+        let suggested = self.suggested_save_name("dwg");
+        match crate::filedlg::choose_save_file(&suggested) {
+            Some(p) => {
+                let mut path = std::path::PathBuf::from(p);
+                if path.extension().is_none() {
+                    path.set_extension("dwg");
+                }
+                let ext = path
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                    .unwrap_or_default();
+                if ext == "dxf" {
+                    self.export_canvas_dxf_to(&path);
+                } else {
+                    self.save_dwg_copy_to(&path);
+                }
+            }
+            None => {
+                #[cfg(target_os = "macos")]
+                {
+                    self.status = "已取消另存（未写出文件）".into();
+                    self.push_history(self.status.clone());
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    self.save_dwg_copy();
+                }
+            }
+        }
     }
 
     // ── Native quick edit on selected TCH object ─────────────────────────
@@ -3597,6 +4044,7 @@ impl PalpaWindow {
         }
     }
 
+    #[allow(dead_code)] // used by the non-macOS fallback of `save_dwg_copy_dialog`
     fn save_dwg_copy(&mut self) {
         let res = match self.cad_doc.as_ref() {
             Some(doc) => live::save_native_dwg_verified(doc, self.source_path.as_deref(), &self.change_log),
@@ -3611,10 +4059,11 @@ impl PalpaWindow {
                 }));
                 self.push_history(format!("另存 DWG 成功：{}", path.display()));
                 format!(
-                    "已另存并回读校验通过：{}（{:.2} MB，含修改清单 {}；原图未改动。提示：顶部 CADCraft 菜单的保存只管画布几何，原生 TCH 请用本按钮）",
+                    "已另存并回读校验通过：{}（{:.2} MB，含修改清单 {}；原图未改动）{}",
                     path.display(),
                     bytes as f64 / 1_048_576.0,
-                    manifest.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+                    manifest.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                    self.canvas_disclosure()
                 )
             }
             Err(e) => format!("另存 DWG 失败：{e}"),
@@ -3698,6 +4147,7 @@ impl PalpaWindow {
     fn left_panel(&mut self, ui: &mut egui::Ui) {
         let mut toggle: Option<usize> = None;
         let mut clicked: Option<(String, String)> = None;
+        let mut toggle_compact = false;
         let total: usize = self.categories.iter().map(|c| c.commands.len()).sum();
         let wired_count: usize = self
             .categories
@@ -3705,9 +4155,14 @@ impl PalpaWindow {
             .flat_map(|c| c.commands.iter())
             .filter(|cmd| tianz_ui::wired(&cmd.command).is_some())
             .count();
-        egui::Panel::left("palpa_tianz_tools")
+        let (tools_id, tools_default_w) = if self.compact {
+            ("palpa_tianz_tools_c", 220.0)
+        } else {
+            ("palpa_tianz_tools", 256.0)
+        };
+        egui::Panel::left(tools_id)
             .resizable(true)
-            .default_size(256.0)
+            .default_size(tools_default_w)
             .frame(
                 egui::Frame::NONE
                     .fill(PANEL_BG)
@@ -3715,7 +4170,19 @@ impl PalpaWindow {
             )
             .show(ui, |ui| {
                 tianz_ui::apply_theme(ui);
-                ui.heading(egui::RichText::new("Palpa").size(17.0).color(ACCENT).strong());
+                ui.horizontal(|ui| {
+                    ui.heading(egui::RichText::new("Palpa").size(17.0).color(ACCENT).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let lbl = if self.compact { "布局:精简" } else { "布局:完整" };
+                        if ui
+                            .add(egui::Button::new(egui::RichText::new(lbl).small()).frame(false))
+                            .on_hover_text("切换布局：精简收起 CADCraft 自带工具集/图层特性面板并收窄两侧外栏（画布更宽，1280 宽下目标 ≥60%）；完整恢复全部面板")
+                            .clicked()
+                        {
+                            toggle_compact = true;
+                        }
+                    });
+                });
                 tianz_ui::logo_gradient_bar(ui, ui.available_width());
                 ui.add_space(4.0);
 
@@ -3729,10 +4196,10 @@ impl PalpaWindow {
                             )
                             .fill(ACCENT),
                         )
-                        .on_hover_text("将原生 TCH 改写与构件几何另存为新 DWG 副本（不覆盖原图），写出后自动重读校验")
+                        .on_hover_text("选择路径另存为新 DWG 副本（原生 TCH 改写 + 构件几何；不覆盖已有文件/原图），写出后自动重读校验；目标含 .dxf 时改存画布 DXF")
                         .clicked()
                     {
-                        self.save_dwg_copy();
+                        self.save_dwg_copy_dialog();
                     }
                     if ui
                         .button("导出 DXF")
@@ -3866,6 +4333,17 @@ impl PalpaWindow {
         if let Some((label, command)) = clicked {
             self.run_tianz_command(&label, &command);
         }
+        if toggle_compact {
+            self.compact = !self.compact;
+            palpa_apply_layout(&mut self.editor.ui, self.compact);
+            self.status = format!(
+                "布局已切到{}：CADCraft 自带工具集/图层面板{}，外栏宽度用{}；可拖动分隔条微调",
+                if self.compact { "精简" } else { "完整" },
+                if self.compact { "已收起" } else { "已恢复" },
+                if self.compact { " 220/276" } else { "默认 256/318" }
+            );
+            self.push_history(self.status.clone());
+        }
     }
 
     fn plan_tab_ui(&mut self, ui: &mut egui::Ui) {
@@ -3955,6 +4433,7 @@ impl PalpaWindow {
             {
                 self.plan_stale = true;
             }
+            self.refresh_plan_preview_title();
             ui.add_space(4.0);
             if ui
                 .add(egui::Button::new(egui::RichText::new("求解排房").color(INK).strong()).fill(ACCENT))
@@ -4082,6 +4561,7 @@ impl PalpaWindow {
                 let uid = self.editor.session.docs[idx].uid;
                 self.empty_doc_fields(DocKind::PlanPreview);
                 self.active_uid = uid;
+                self.plan_preview_uid = Some(uid);
                 if !framed.is_empty() {
                     self.editor.session.docs[idx].set_view_quiet(cadcraft_engine::View {
                         center: framed.center(),
@@ -4106,8 +4586,29 @@ impl PalpaWindow {
                 self.plan_summary = format!("排房求解失败：{e}（上次方案已过期，不可导出）");
             }
         }
+        self.refresh_plan_preview_title();
         self.status = self.plan_summary.clone();
         self.push_history(format!("规划排房：{}", self.status));
+    }
+
+    /// Give the plan preview tab a "（过期）" suffix while the shown solution no
+    /// longer matches the form / the last solve failed (P0-D).
+    fn refresh_plan_preview_title(&mut self) {
+        let Some(uid) = self.plan_preview_uid else {
+            return;
+        };
+        let Some(idx) = self.editor.session.docs.iter().position(|d| d.uid == uid) else {
+            return;
+        };
+        let base = format!("Palpa 方案 #{}", self.plan_run_count.max(1));
+        let want = if self.plan_stale {
+            format!("{base}（过期）")
+        } else {
+            base
+        };
+        if self.editor.session.docs[idx].title != want {
+            self.editor.session.docs[idx].title = want;
+        }
     }
 
     /// 特性 panel (right): object picker + AutoCAD-style property groups.
@@ -4123,8 +4624,13 @@ impl PalpaWindow {
         let nqe = &mut self.native_qe;
         let mut nqe_submit = false;
 
-        egui::Panel::right("palpa_tianz_properties")
-            .default_size(318.0)
+        let (prop_id, prop_default_w) = if self.compact {
+            ("palpa_tianz_properties_c", 276.0)
+        } else {
+            ("palpa_tianz_properties", 318.0)
+        };
+        egui::Panel::right(prop_id)
+            .default_size(prop_default_w)
             .resizable(true)
             .frame(
                 egui::Frame::NONE
@@ -4322,8 +4828,21 @@ impl PalpaWindow {
 
     /// Bottom command line (outer bar, independent of CADCraft's overlay).
     fn command_bar(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
         let mut submit = false;
         let mut toggle_history = false;
+        // 当前模式（取点放置 / CADCraft 转发命令运行中）在命令栏明确显示。
+        let mode = if let Some(j) = &self.place_job {
+            format!(
+                "● 放置中：{} · 已放置 {} · Esc/右键退出",
+                j.kind_label(),
+                self.place_seq
+            )
+        } else if let Some(r) = &self.editor.session.running {
+            format!("● CAD 命令运行中（{}）· Esc 取消", r.id)
+        } else {
+            String::new()
+        };
         {
             let PalpaWindow {
                 command_input,
@@ -4343,7 +4862,7 @@ impl PalpaWindow {
                         ui.label(egui::RichText::new("命令:").color(ACCENT).strong());
                         let resp = ui.add(
                             egui::TextEdit::singleline(command_input)
-                                .desired_width(300.0)
+                                .desired_width(280.0)
                                 .hint_text("TgWall / 绘制墙体 / TOpening / TGColumn / 图层全开 / PLINE …"),
                         );
                         let enter =
@@ -4357,15 +4876,76 @@ impl PalpaWindow {
                         if ui.button("历史 F2").clicked() {
                             toggle_history = true;
                         }
+                        if !mode.is_empty() {
+                            ui.separator();
+                            ui.label(
+                                egui::RichText::new(mode.as_str())
+                                    .small()
+                                    .color(egui::Color32::from_rgb(0xE5, 0xA5, 0x4E)),
+                            );
+                        }
                         ui.separator();
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(status.as_str()).small().color(ACCENT),
                             )
                             .truncate(),
-                        );
+                        )
+                        .on_hover_text(status.clone());
                     });
                 });
+        }
+        // 输入中给出候选（别名/中文名前缀优先，其次包含；未接入的命令带 ○ 标记）。
+        if !self.command_input.trim().is_empty() {
+            let q = self.command_input.trim().to_lowercase();
+            let mut hits: Vec<(String, String)> = Vec::new();
+            for cat in &self.categories {
+                for c in &cat.commands {
+                    let cl = c.label.to_lowercase();
+                    let cc = c.command.to_lowercase();
+                    if cc.starts_with(&q) || cl.starts_with(&q) || cl.contains(&q) {
+                        hits.push((c.label.clone(), c.command.clone()));
+                    }
+                }
+            }
+            hits.sort_by_key(|(label, cmd)| {
+                let cl = label.to_lowercase();
+                let cc = cmd.to_lowercase();
+                !(cc == q || cl == q || cc.starts_with(&q) || cl.starts_with(&q))
+            });
+            hits.truncate(8);
+            if !hits.is_empty() {
+                let mut pick: Option<String> = None;
+                egui::Area::new(egui::Id::new("palpa_cmd_suggest"))
+                    .anchor(egui::Align2::LEFT_BOTTOM, [8.0, -40.0])
+                    .show(&ctx, |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            tianz_ui::apply_theme(ui);
+                            for (label, cmd) in &hits {
+                                let tag = if tianz_ui::wired(cmd).is_some() {
+                                    "▌ 原生/工具接入"
+                                } else if forward::forward_for(cmd).is_some() {
+                                    "↗ 转发 CAD"
+                                } else {
+                                    "○ 未接入"
+                                };
+                                if ui
+                                    .add(
+                                        egui::Button::new(format!("{label}  [{cmd}]  {tag}"))
+                                            .frame(false),
+                                    )
+                                    .clicked()
+                                {
+                                    pick = Some(cmd.clone());
+                                }
+                            }
+                        });
+                    });
+                if let Some(cmd) = pick {
+                    self.command_input = cmd;
+                    submit = true;
+                }
+            }
         }
         if toggle_history {
             self.show_history = !self.show_history;
@@ -4376,6 +4956,10 @@ impl PalpaWindow {
     }
 
     fn canvas_click_or_place(&mut self, ctx: &egui::Context) {
+        if self.pending_close.is_some() {
+            // Close question is modal: no canvas selecting/placing underneath it.
+            return;
+        }
         let Some(xf) = self.editor.canvas.xf else {
             return;
         };
@@ -4680,6 +5264,15 @@ fn kv(ui: &mut egui::Ui, key: &str, value: &str) {
     });
 }
 
+/// Toggle CADCraft's own side panels for Palpa's compact layout: the outer
+/// Palpa panels stay, CADCraft's toolbar / file tabs / command line / status
+/// bar remain reachable (menus, shortcuts and typed commands keep working);
+/// only the duplicated tool-set and layer/properties docks are hidden.
+fn palpa_apply_layout(ui: &mut cadcraft_ui_egui::UiState, compact: bool) {
+    ui.show_toolsets = !compact;
+    ui.show_palettes = !compact;
+}
+
 fn main() -> eframe::Result<()> {
     let arg = std::env::args().nth(1).map(std::path::PathBuf::from);
     let (startup, is_sample) = match resolve_startup_path(arg) {
@@ -4738,6 +5331,12 @@ fn main() -> eframe::Result<()> {
     let mut editor = CadApp::new(session, file_bridge.services());
     // Keep all CADCraft chrome enabled (defaults) alongside the outer Palpa panels.
     editor.ui.interface_language = cadcraft_ui_egui::i18n::Preference::Chinese;
+    // 精简布局（PALPA_GUI_COMPACT=1 或窗口左栏「布局」按钮）：收起 CADCraft 自带
+    // 工具集 / 图层特性停靠面板，外栏收窄，画布在 1280 宽窗口可达 ≥60%。
+    let compact = std::env::var("PALPA_GUI_COMPACT")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes"))
+        .unwrap_or(false);
+    palpa_apply_layout(&mut editor.ui, compact);
 
     let categories = tianz_ui::catalog();
     let open_category = categories.iter().position(|c| c.name == "墙体");
@@ -4818,6 +5417,10 @@ fn main() -> eframe::Result<()> {
         file_bridge,
         undo_native: Vec::new(),
         redo_native: Vec::new(),
+        pending_close: None,
+        plan_preview_uid: None,
+        compact,
+        layout_probe_done: false,
     };
 
     let window_title = format!(
@@ -4828,10 +5431,16 @@ fn main() -> eframe::Result<()> {
             .unwrap_or_default(),
         if is_sample { "（样图）" } else { "" }
     );
+    // PALPA_GUI_WINDOW=1280x800 → fixed-size window for layout measurements
+    // (default keeps the previous maximised 1680×1000 behaviour).
+    let manual_window = std::env::var("PALPA_GUI_WINDOW").ok().and_then(|s| {
+        let (w, h) = s.split_once('x')?;
+        Some([w.trim().parse::<f32>().ok()?, h.trim().parse::<f32>().ok()?])
+    });
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1680.0, 1000.0])
-            .with_maximized(true)
+            .with_inner_size(manual_window.unwrap_or([1680.0, 1000.0]))
+            .with_maximized(manual_window.is_none())
             .with_min_inner_size([1100.0, 700.0])
             .with_title(window_title)
             .with_icon(window_icon()),

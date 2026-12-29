@@ -425,3 +425,15 @@ python3 tools/arx/winres.py strings out/arx/sys24x64/tch_kerncmd.arx --json out/
 - **实机验证** `PALPA_GUI_DEMO=undo_check`：墙参数 260/3600 应用 → Undo → `objects.fields` 与整份 `cad_doc` 回到改前（`undo_ok=true`）、撤销后另存 DWG 重读同 handle 墙面宽度为原值（`disk_undo_ok=true`）→ Redo 回到改后（`redo_ok=true`）→ `PASS`。
 - **边界**：每个可撤销编辑保存一份 `cad_doc` 克隆（样例 ~0.4 MB DWG 可接受，大图多步 undo 吃内存，未设上限以免静默不一致）；`undoctl` marks 仅截断；关闭确认 Save 分支、纯 CADCraft 画布实体的保存披露、P1-F、布局精简仍未做。
 - 测试 **206 passed / 0 failed / 0 warnings**；`TchObject: Clone`、`DialogFrame` 增 `apply_request`（去 `applied`）。
+
+### 十三版（2026-12-29）：GUI 易用性批次 3 — 关闭确认接管 / 仅画布披露 / 撤销上限 / 反馈 / 精简布局
+
+对应 `docs/GUI-UX-HANDOFF.md` 剩余项，完整记录见 [GUI-UX-ROUND3](GUI-UX-ROUND3.md)：
+
+- **关闭确认接管**：`take_close_prompt()` 在 `editor.ui` 前把 `editor.closing` 从引擎取走（英文弹窗不再出现），`close_prompt_window()` 用阻塞式 `egui::Modal` 问「保存副本并关闭 / 不保存并关闭 / 取消」。语义：保存 = 另写新文件不覆盖源图——画布无仅画布图元且含原生文档 → DWG 副本；否则 → DXF；成功后 `st.saved = st.doc.clone()` 并把原 `Closing` 放回 `editor.answer_close(Discard)`，引擎的关闭队列/退出流程照常继续；失败保留弹窗；对话框取消 = 取消。`PALPA_GUI_DEMO=close_check` → `PASS`（墙高改 3300 → 请求关闭 → 接管 prompt → 存临时 DWG → 重读同 handle 墙高 3300 → `docs_after=0`）。
+- **仅画布实体披露**：`live::uncaptured_canvas_entities` 按 handle 归属统计 Drawing 里不在 `cad_doc`/overlay 跟踪中的实体（CADCraft 自带命令画的）；DWG 另存状态与关闭弹窗列出「图层×数量」并建议导出 DXF。单测 +1。
+- **撤销上限**：`JournalSlot::{Snap, Engine, Evicted}`、`NATIVE_UNDO_CAP = 32`；超过后最旧快照变 `Evicted`，撤销/重做越过时状态栏明确警告原生未回滚/未重做；补 `UNDO Control::One` 清栈处理。
+- **P1-F 部分**：命令栏模式条（放置中 · 已放置 N · Esc/右键退出 / CAD 命令运行中 id）；状态行悬停完整文本；输入候选弹出（最多 8 条，前缀优先，`▌/↗/○` 标记，点击执行）。
+- **精简布局（批次 3）**：左栏「布局:精简/完整」按钮或 `PALPA_GUI_COMPACT=1`；`palpa_apply_layout` 隐藏 CADCraft 自带 `show_toolsets`/`show_palettes` 停靠面板，Palpa 外栏换独立 id 默认 220/276（完整 256/318），工具栏/页签/命令行/状态栏保留。实测 1280×800：完整 **22.1%**（283/1280）→ 精简 **61.3%**（784/1280）；1440×900 请求在本机 1366 屏被钳到 1352 长，精简 **63.3%**（`PALPA_GUI_WINDOW`+`PALPA_GUI_LAYOUT_PROBE`）。截图 `out/gui-rea/22`、`23`。
+- **其它**：左栏「另存 DWG」改原生保存对话框（默认 `<源名>_palpa.dwg`，`.dxf` 后缀转导出 DXF，取消不写）；方案过期时预览页签标题加「（过期）」。
+- 未做/限制见 ROUND3 §8（原位修改检测、`MAX_UNDO` 位移、中文输入法 Enter、非 macOS 对话框、完整布局重排、T1–T6 人工录屏仍缺辅助功能权限）。测试 **207 passed / 0 failed / 0 warnings**。

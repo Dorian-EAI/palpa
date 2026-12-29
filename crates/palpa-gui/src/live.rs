@@ -14,7 +14,7 @@
 use acadrust::CadDocument;
 use cadcraft_engine::Session;
 use palpa_cad::doc::color::{Color, Rgb};
-use palpa_cad::doc::{Circle as DocCircle, Drawing, EntityKind, Handle, Line as DocLine};
+use palpa_cad::doc::{Circle as DocCircle, Drawing, EntityKind, Handle, Line as DocLine, Space};
 use palpa_cad::geom::Vec3;
 use palpa_codec::Value as CodecValue;
 use palpa_dwg::wallgeom::WallGeom;
@@ -890,6 +890,7 @@ fn is_writable_dir(d: &Path) -> bool {
 
 /// Write `cad_doc` to a new non-clobbering DWG and verify by re-reading it from
 /// disk. Also writes `<dwg stem>.changes.json` audit manifest.
+#[allow(dead_code)] // kept for callers/tests preferring the auto non-clobber path
 pub fn save_native_dwg_verified(
     doc: &CadDocument,
     source: Option<&Path>,
@@ -956,6 +957,52 @@ pub fn export_drawing_dxf_to(drawing: &Drawing, target: &Path) -> Result<(PathBu
     palpa_cad::dxf::read(&disk, "verify.dxf")?;
     let _ = written;
     Ok((target.to_path_buf(), disk.len() as u64))
+}
+
+// ── Canvas-only entity accounting ─────────────────────────────────────────
+
+/// Model-space entities of the live canvas `Drawing` that are **not** mirrored
+/// in the native `cad_doc` (no entity with that handle) and **not** tracked as
+/// Palpa overlay geometry (`objects[*].canvas_handles` / `sym_instances[*].canvas_handles`).
+///
+/// These exist only on the canvas — typically drawn with CADCraft's own
+/// `LINE` / `CIRCLE` / … commands — and are therefore absent from a「另存 DWG」
+/// copy (which writes `cad_doc`). They *are* included in「导出 DXF」.
+///
+/// Limitation: an entity that CADCraft edited in place keeps its handle (so it
+/// is not counted here although its geometry changed only on the canvas).
+///
+/// Returns `(total, per-layer counts sorted by count desc)`.
+pub fn uncaptured_canvas_entities(
+    drawing: &Drawing,
+    cad_doc: &CadDocument,
+    objects: &[TchObject],
+    sym_instances: &[crate::symbols::SymInstance],
+) -> (usize, Vec<(String, usize)>) {
+    use std::collections::{HashMap, HashSet};
+    let Some(store) = drawing.space(&Space::Model) else {
+        return (0, Vec::new());
+    };
+    let mut known: HashSet<u64> = cad_doc
+        .entities()
+        .map(|e| e.common().handle.value())
+        .collect();
+    for o in objects {
+        known.extend(o.canvas_handles.iter().copied());
+    }
+    for s in sym_instances {
+        known.extend(s.canvas_handles.iter().copied());
+    }
+    let mut by: HashMap<String, usize> = HashMap::new();
+    for e in store.iter() {
+        if !known.contains(&e.handle.0) {
+            *by.entry(e.common.layer.clone()).or_default() += 1;
+        }
+    }
+    let total: usize = by.values().sum();
+    let mut rows: Vec<(String, usize)> = by.into_iter().collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    (total, rows)
 }
 
 // ── Planning (`palpa-plan` + `palpa-cad::scheme`) integrated into GUI ──────
@@ -2363,4 +2410,35 @@ mod tests {
         }
     }
 
+    #[test]
+    fn uncaptured_canvas_entities_lists_drawing_only_entities_by_layer() {
+        let mut d = palpa_cad::new_drawing();
+        let h1 = palpa_cad::add_model_entity(
+            &mut d,
+            "0",
+            palpa_cad::doc::EntityKind::Line(DocLine { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) }),
+        )
+        .unwrap();
+        let h2 = palpa_cad::add_model_entity(
+            &mut d,
+            "MY_LAYER",
+            palpa_cad::doc::EntityKind::Line(DocLine { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(0.0, 10.0, 0.0) }),
+        )
+        .unwrap();
+        // Empty native document: both canvas lines are canvas-only.
+        let cad = CadDocument::default();
+        let (n, rows) = uncaptured_canvas_entities(&d, &cad, &[], &[]);
+        assert_eq!(n, 2);
+        assert_eq!(rows.len(), 2, "grouped by layer: {rows:?}");
+
+        // A native entity with a mirrored handle accounts for that canvas entity.
+        let mut cad2 = CadDocument::default();
+        let mut nl = acadrust::Line::from_coords(0.0, 0.0, 0.0, 10.0, 0.0, 0.0);
+        nl.common.handle = acadrust::Handle::new(h1.0);
+        cad2.add_entity(acadrust::EntityType::Line(nl)).unwrap();
+        let (n2, rows2) = uncaptured_canvas_entities(&d, &cad2, &[], &[]);
+        assert_eq!(n2, 1, "mirrored handle no longer counts: {rows2:?}");
+        assert_eq!(rows2[0], ("MY_LAYER".to_string(), 1));
+        let _ = h2;
+    }
 }
