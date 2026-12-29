@@ -462,21 +462,95 @@ pub fn resolve_command(input: &str) -> Option<Command> {
 /// Walls are hit-tested along their axis segment; other objects at their
 /// placement anchor (opening insert point, column base point, text insert).
 pub fn pick_object(objects: &[TchObject], x: f64, y: f64, tol: f64) -> Option<usize> {
-    let mut best: Option<(f64, usize)> = None;
+    // A wall only wins over a non-wall hit that is within this margin (mm):
+    // clicking a door frame / column edge stays on the opening / column even
+    // when the wall face line runs right under the cursor.
+    const WALL_BIAS: f64 = 50.0;
+    let mut best_wall: Option<(f64, usize)> = None;
+    let mut best_other: Option<(f64, usize)> = None;
+    // A click inside a room's boundary polygon is a *region* hit: it only wins
+    // when no drawn geometry (wall face, opening frame, column outline…) is
+    // within tolerance, so clicking a wall inside a room still picks the wall.
+    let mut best_room: Option<(f64, usize)> = None;
     for (i, o) in objects.iter().enumerate() {
-        let d = match o.class.as_str() {
-            "TCH_WALL" | "TCH_CURTAIN_WALL" => o.wall.as_ref().map_or(f64::INFINITY, |w| {
-                dist_to_segment(x, y, w.start[0], w.start[1], w.end[0], w.end[1])
-            }),
-            _ => o
-                .anchor
-                .map_or(f64::INFINITY, |(ax, ay)| ((x - ax).powi(2) + (y - ay).powi(2)).sqrt()),
-        };
-        if d <= tol && best.map_or(true, |(bd, _)| d < bd) {
-            best = Some((d, i));
+        // Distance to the object's drawn geometry (wall faces, opening frame,
+        // column outline, stair treads), not just to its anchor.
+        let mut d = f64::INFINITY;
+        let (segs, circles) = crate::live::object_geometry(o);
+        for (a, b) in &segs {
+            d = d.min(dist_to_segment(x, y, a[0], a[1], b[0], b[1]));
+        }
+        for (cx, cy, r) in &circles {
+            let c = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
+            d = d.min((c - r).abs());
+            if c <= *r {
+                d = 0.0;
+            }
+        }
+        if d.is_infinite() {
+            if let Some((ax, ay)) = o.anchor {
+                d = ((x - ax).powi(2) + (y - ay).powi(2)).sqrt();
+            }
+        }
+        if d <= tol {
+            let is_wall = matches!(o.class.as_str(), "TCH_WALL" | "TCH_CURTAIN_WALL");
+            let slot = if is_wall { &mut best_wall } else { &mut best_other };
+            if slot.map_or(true, |(bd, _)| d < bd) {
+                *slot = Some((d, i));
+            }
+            continue;
+        }
+        if o.class == "TCH_SPACE" {
+            let poly = crate::tianz::space_polygon_of(&o.fields);
+            if poly.len() >= 3 && point_in_polygon(x, y, &poly) {
+                // Innermost (smallest) containing room wins for nested polygons.
+                let area = polygon_area_abs(&poly);
+                if best_room.map_or(true, |(ba, _)| area < ba) {
+                    best_room = Some((area, i));
+                }
+            }
         }
     }
-    best.map(|(_, i)| i)
+    match (best_wall, best_other) {
+        (Some((wd, wi)), Some((od, oi))) => {
+            if od <= wd + WALL_BIAS {
+                Some(oi)
+            } else {
+                Some(wi)
+            }
+        }
+        (Some((_, wi)), None) => Some(wi),
+        (None, Some((_, oi))) => Some(oi),
+        (None, None) => best_room.map(|(_, i)| i),
+    }
+}
+
+fn polygon_area_abs(poly: &[(f64, f64)]) -> f64 {
+    let mut s = 0.0;
+    for i in 0..poly.len() {
+        let a = poly[i];
+        let b = poly[(i + 1) % poly.len()];
+        s += a.0 * b.1 - b.0 * a.1;
+    }
+    (s / 2.0).abs()
+}
+
+fn point_in_polygon(x: f64, y: f64, poly: &[(f64, f64)]) -> bool {
+    let mut inside = false;
+    let n = poly.len();
+    if n < 3 {
+        return false;
+    }
+    let mut j = n - 1;
+    for i in 0..n {
+        let (xi, yi) = poly[i];
+        let (xj, yj) = poly[j];
+        if (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
 }
 
 fn dist_to_segment(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
@@ -2283,5 +2357,48 @@ mod tests {
         assert_eq!(get("类型"), Some("圆形柱"));
         let c = ColumnParams::from_selection(Some(&column));
         assert_eq!((c.height, c.shape), (3000.0, 1));
+    }
+
+    fn wall_geom(sx: f64, sy: f64, ex: f64, ey: f64, half: f64) -> palpa_dwg::wallgeom::WallGeom {
+        palpa_dwg::wallgeom::WallGeom {
+            start: [sx, sy, 0.0],
+            end: [ex, ey, 0.0],
+            height: 3000.0,
+            faces: [half, half],
+            flags: 0,
+        }
+    }
+
+    #[test]
+    fn pick_object_uses_geometry_and_room_polygon() {
+        // Room polygon 0..4000 x 0..3000 with its anchor at the far corner:
+        // clicking in the middle must still select the room.
+        let mut room = object("TCH_SPACE", &[]);
+        room.anchor = Some((3900.0, 2900.0));
+        room.fields.insert(
+            "poly1b0".into(),
+            serde_json::json!({
+                "pts": [{"xy":[0.0,0.0]},{"xy":[4000.0,0.0]},{"xy":[4000.0,3000.0]},{"xy":[0.0,3000.0]}]
+            }),
+        );
+        // Wall axis y = 2600 from x = 0..6000, faces ±100.
+        let mut wall = object("TCH_WALL", &[]);
+        wall.wall = Some(wall_geom(0.0, 2600.0, 6000.0, 2600.0, 100.0));
+        // Window inside the wall at (2000, 2600), width 900, depth 200, rotation 0.
+        let mut win = object("TCH_OPENING", &[("width", 900.0), ("depth", 200.0), ("rotation", 0.0)]);
+        win.anchor = Some((2000.0, 2600.0));
+
+        let objs = vec![room, wall, win];
+        // Inside the room, far from every anchor → room.
+        let hit = pick_object(&objs, 1500.0, 1200.0, 120.0).unwrap();
+        assert_eq!(objs[hit].class, "TCH_SPACE", "click inside room picks the room");
+        // On the window's centre line → opening, not the wall it sits in.
+        let hit = pick_object(&objs, 2000.0, 2600.0, 120.0).unwrap();
+        assert_eq!(objs[hit].class, "TCH_OPENING", "door/window frame wins over its wall");
+        // Far along the wall, away from the opening → wall.
+        let hit = pick_object(&objs, 5000.0, 2601.0, 120.0).unwrap();
+        assert_eq!(objs[hit].class, "TCH_WALL");
+        // Nothing within tolerance → None (used to clear the selection).
+        assert!(pick_object(&objs, 1500.0, 9000.0, 120.0).is_none());
     }
 }

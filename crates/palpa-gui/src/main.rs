@@ -9,6 +9,7 @@
 //!   and forwards other input to CADCraft's command line;
 //! - inside: full CADCraft chrome (`self.editor.ui`) with its native theme.
 
+mod filedlg;
 mod forward;
 mod ops2d;
 mod symbols;
@@ -19,7 +20,8 @@ mod tianz;
 mod tianz_ui;
 
 use cadcraft_engine::Session;
-use cadcraft_ui_egui::{CadApp, Services};
+use cadcraft_ui_egui::CadApp;
+use std::collections::HashMap;
 use eframe::egui;
 use live::{LayerCmd, PlaceJob, PlaceStep};
 use tianz_ui::{ACCENT, DIALOG_BG, INK, PANEL_BG, TEXT, TEXT_WEAK};
@@ -155,6 +157,89 @@ fn nqe_draw(
     });
 }
 
+/// Role of a session tab for Palpa's per-document state (P0-B):
+/// each tab owns its own object list, native document, selection and logs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DocKind {
+    /// File-backed DWG with native TCH decoding (`cad_doc` is `Some`).
+    SourceDwg,
+    /// Canvas-only tab (DXF source, engine tab without a file, …).
+    #[default]
+    Canvas,
+    /// Plan preview tab created by 规划排房 (derived from the planning result).
+    PlanPreview,
+}
+
+/// Snapshot of everything that belongs to one tab while another tab is active.
+struct DocStash {
+    kind: DocKind,
+    objects: Vec<tianz::TchObject>,
+    cad_doc: Option<acadrust::CadDocument>,
+    source_path: Option<std::path::PathBuf>,
+    change_log: Vec<serde_json::Value>,
+    native_patch_count: usize,
+    selected: Option<usize>,
+    sym_instances: Vec<crate::symbols::SymInstance>,
+    room_accum: Option<Vec<(usize, f64, String)>>,
+    mono_backup: Option<Vec<(String, palpa_cad::doc::color::Color)>>,
+    native_qe: NativeQeState,
+}
+
+/// Signature of every planning parameter that feeds `palpa_plan::solve`.
+/// If it differs from the signature of the last successful solve the solved
+/// plan is stale and must not be exported (P0-D).
+fn plan_params_sig(f: &live::PlanForm) -> String {
+    format!(
+        "{:.2}|{:.2}|{:.2}|{:.2}|{:.2}|{:.2}|{}|{:.2}|{:.2}|{:.2}|{:.2}|{:.2}",
+        f.length_mm,
+        f.depth_mm,
+        f.corridor_w,
+        f.clearance_mm,
+        f.window_start_mm,
+        f.window_end_mm,
+        f.n_rooms,
+        f.min_width_mm,
+        f.door_mm,
+        f.door_margin_mm,
+        f.partition_mm,
+        f.step_mm
+    )
+}
+
+/// Whether the 导出方案 DXF action is allowed: a solved drawing exists **and**
+/// it was computed from the parameters currently shown.
+fn plan_export_allowed(has_drawing: bool, stale: bool) -> bool {
+    has_drawing && !stale
+}
+
+/// Resolve the drawing the window starts with:
+/// - explicit path that exists → that file (never replaced by the sample);
+/// - explicit path that does not exist → `Err` (never silently show the sample);
+/// - no argument → bundled/located sample drawing, flagged as sample.
+fn resolve_startup_path(
+    arg: Option<std::path::PathBuf>,
+) -> Result<(std::path::PathBuf, bool), String> {
+    match arg {
+        Some(p) => {
+            if p.is_file() {
+                Ok((p, false))
+            } else {
+                Err(format!(
+                    "找不到图纸文件：{}（不存在或不是普通文件）。用法：palpa-gui <图纸.dwg|.dxf>（不带参数才打开样图）",
+                    p.display()
+                ))
+            }
+        }
+        None => match tianz::default_sample_dwg() {
+            Some(p) => Ok((p, true)),
+            None => Err(
+                "未指定图纸路径，且没有找到样图 out/exp_space/t1-src.dwg。请运行：palpa-gui <图纸.dwg|.dxf>"
+                    .into(),
+            ),
+        },
+    }
+}
+
 struct PalpaWindow {
     editor: CadApp,
     objects: Vec<tianz::TchObject>,
@@ -187,8 +272,6 @@ struct PalpaWindow {
     /// PRD F6 evidence link: which source room the solving band came from, so
     /// the plan can be traced back to the drawing object.
     plan_source: Option<PlanSource>,
-    /// Session index of the opened DWG; plan previews open their own tabs.
-    source_doc: usize,
     demo_done: bool,
     pending_view: Option<(f64, f64, f64, f64, u8)>,
     // Round 7 additions: rooms, symbols, native quick edit
@@ -206,6 +289,23 @@ struct PalpaWindow {
     info_win: Option<(&'static str, String)>,
     /// Session annotation scale denominator (当前比例 1:N).
     annot_scale: f64,
+    // ── Multi-document state (P0-B) ─────────────────────────────────────────
+    /// `DocState.uid` of the session tab whose data the document fields hold.
+    active_uid: u64,
+    /// What the active tab is (source DWG / canvas / plan preview).
+    active_kind: DocKind,
+    /// Saved state of inactive tabs, keyed by `DocState.uid` so closing or
+    /// reordering tabs never shifts it.
+    doc_stash: HashMap<u64, DocStash>,
+    /// Tab uid whose drawing the plan band's source room belongs to.
+    plan_source_uid: Option<u64>,
+    /// Signature of the parameters of the last successful solve (P0-D).
+    plan_solved_sig: Option<String>,
+    /// Last solved plan no longer matches the form / a solve failed:
+    /// kept for viewing only, never exportable.
+    plan_stale: bool,
+    /// Native open/save requests recorded by `filedlg::FileBridge`.
+    file_bridge: crate::filedlg::FileBridge,
 }
 
 #[derive(Clone, Debug)]
@@ -279,6 +379,8 @@ impl eframe::App for PalpaWindow {
             self.run_demo_hook(&ctx);
         }
         self.frames = self.frames.saturating_add(1);
+        // A tab may have been switched by the engine since the last frame.
+        self.sync_active_tab();
         if ctx.input(|i| i.key_pressed(egui::Key::F2)) {
             self.show_history = !self.show_history;
         }
@@ -302,6 +404,10 @@ impl eframe::App for PalpaWindow {
         self.right_panel(ui);
         self.command_bar(ui);
         self.editor.ui(ui);
+        // The file-tab bar and the File menu live inside the CADCraft UI: a
+        // click there may have switched tabs or requested open/save this frame.
+        self.sync_active_tab();
+        self.process_file_requests();
         // Re-apply framing view for a few frames after editor.ui so CADCraft's
         // tab-switch view restore cannot clobber a freshly opened tab's framing.
         if let Some((cx, cy, w, h, mut left)) = self.pending_view.take() {
@@ -500,6 +606,59 @@ impl PalpaWindow {
                 let _ = self.editor.cmdline("QDIM");
                 self.status = format!("演示转发验证：已调用 QDIM → CADCraft running={}（截图前已取消复位）", self.editor.session.running.is_some());
                 self.editor.session.cancel();
+            }
+            "plan_stale" => {
+                self.left_tab = 1;
+                self.run_plan_now();
+                // Change a parameter after solving: the shown plan must be
+                // flagged stale and 导出方案 DXF disabled until re-solved.
+                self.plan_form.length_mm += 500.0;
+            }
+            "tab_switch_check" => {
+                let a_uid = self.active_uid;
+                let a_objs = self.objects.len();
+                let a_path = self.source_path.clone();
+                let b = std::path::PathBuf::from(
+                    "/Users/dorian/Documents/troe_projects2/tianz/out/exp_space/space-base.dwg",
+                );
+                self.open_dwg_in_new_tab(&b);
+                let b_uid = self.active_uid;
+                let b_objs = self.objects.len();
+                let b_path = self.source_path.clone();
+                let open_ok =
+                    b_uid != a_uid && b_path.as_deref() == Some(b.as_path()) && b_objs > 0;
+                // Back to tab A: its own objects / native doc must come back.
+                let ok_back = if let Some(i) =
+                    self.editor.session.docs.iter().position(|d| d.uid == a_uid)
+                {
+                    self.editor.session.active = i;
+                    self.sync_active_tab();
+                    self.active_uid == a_uid
+                        && self.objects.len() == a_objs
+                        && self.source_path == a_path
+                        && self.cad_doc.is_some()
+                } else {
+                    false
+                };
+                // Forward to tab B again: the stashed state must return.
+                let ok_fwd = if let Some(i) =
+                    self.editor.session.docs.iter().position(|d| d.uid == b_uid)
+                {
+                    self.editor.session.active = i;
+                    self.sync_active_tab();
+                    self.active_uid == b_uid
+                        && self.objects.len() == b_objs
+                        && self.source_path == b_path
+                } else {
+                    false
+                };
+                let msg = format!(
+                    "TAB-SWITCH-CHECK A({a_objs} objects) B({b_objs} objects) open_ok={open_ok} back_ok={ok_back} fwd_ok={ok_fwd} -> {}",
+                    if open_ok && ok_back && ok_fwd { "PASS" } else { "FAIL" }
+                );
+                eprintln!("{msg}");
+                self.status = msg.clone();
+                self.push_history(msg);
             }
             _ => {}
         }
@@ -1058,24 +1217,294 @@ impl PalpaWindow {
     fn open_dwg_in_new_tab(&mut self, path: &std::path::Path) {
         match open_any(path) {
             Ok((drawing, cad)) => {
-                let title = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "DWG".into());
+                let title = path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "DWG".into());
+                let kind = if cad.is_some() {
+                    DocKind::SourceDwg
+                } else {
+                    DocKind::Canvas
+                };
                 let mut objects = tianz::load(path).unwrap_or_default();
                 for o in &mut objects {
                     if let Some(w) = &o.wall {
-                        o.edit.measured_faces = live::measure_wall_faces(&drawing, (w.start[0], w.start[1]), (w.end[0], w.end[1]));
+                        o.edit.measured_faces =
+                            live::measure_wall_faces(&drawing, (w.start[0], w.start[1]), (w.end[0], w.end[1]));
                     }
                 }
+                // Park the state of the tab we leave before attaching the new one.
+                let prev = self.take_doc_fields();
+                self.doc_stash.insert(self.active_uid, prev);
+                self.leave_tab_transient();
                 let idx = self.editor.session.open_drawing(drawing, &title, None);
                 self.editor.session.active = idx;
+                let uid = self.editor.session.docs[idx].uid;
+                self.empty_doc_fields(kind);
                 self.objects = objects;
                 self.cad_doc = cad;
                 self.source_path = Some(path.to_path_buf());
+                self.active_uid = uid;
                 self.status = format!("已在新页签打开 {}（{} 个 TCH 对象）", title, self.objects.len());
             }
             Err(e) => {
                 self.status = format!("打开 {} 失败：{e}", path.display());
             }
         }
+    }
+
+    // ── Multi-document tab state (P0-B) ─────────────────────────────────────
+
+    fn take_doc_fields(&mut self) -> DocStash {
+        DocStash {
+            kind: self.active_kind,
+            objects: std::mem::take(&mut self.objects),
+            cad_doc: self.cad_doc.take(),
+            source_path: self.source_path.take(),
+            change_log: std::mem::take(&mut self.change_log),
+            native_patch_count: std::mem::replace(&mut self.native_patch_count, 0),
+            selected: self.selected.take(),
+            sym_instances: std::mem::take(&mut self.sym_instances),
+            room_accum: self.room_accum.take(),
+            mono_backup: self.mono_backup.take(),
+            native_qe: std::mem::take(&mut self.native_qe),
+        }
+    }
+
+    fn put_doc_fields(&mut self, s: DocStash) {
+        self.active_kind = s.kind;
+        self.objects = s.objects;
+        self.cad_doc = s.cad_doc;
+        self.source_path = s.source_path;
+        self.change_log = s.change_log;
+        self.native_patch_count = s.native_patch_count;
+        self.selected = s.selected;
+        self.sym_instances = s.sym_instances;
+        self.room_accum = s.room_accum;
+        self.mono_backup = s.mono_backup;
+        self.native_qe = s.native_qe;
+    }
+
+    fn empty_doc_fields(&mut self, kind: DocKind) {
+        self.active_kind = kind;
+        self.objects.clear();
+        self.cad_doc = None;
+        self.source_path = None;
+        self.change_log.clear();
+        self.native_patch_count = 0;
+        self.selected = None;
+        self.sym_instances.clear();
+        self.room_accum = None;
+        self.mono_backup = None;
+        self.native_qe = NativeQeState::default();
+    }
+
+    /// Close the per-document transient UI when the active tab changes:
+    /// placement, dialogs and pending confirmations belong to the tab left behind.
+    fn leave_tab_transient(&mut self) {
+        if self.place_job.take().is_some() {
+            self.push_history("切换图纸页签：已退出取点/放置模式".into());
+        }
+        self.dialog = None;
+        self.dialog_rect = None;
+        self.confirm_delete = None;
+        self.ask = None;
+        self.tool_dlg = None;
+        self.sym_dlg = None;
+        self.room_win = false;
+        self.info_win = None;
+    }
+
+    /// Follow `session.active`: park the document fields of the tab being left
+    /// and restore (or adopt) the state of the tab that became active. Keyed by
+    /// `DocState.uid` so closing/reordering tabs never mis-assigns state.
+    fn sync_active_tab(&mut self) {
+        // Drop stash entries of tabs that were closed meanwhile (this holds
+        // even when the active tab itself did not change).
+        let alive: std::collections::HashSet<u64> =
+            self.editor.session.docs.iter().map(|d| d.uid).collect();
+        self.doc_stash.retain(|k, _| alive.contains(k));
+        let Some((uid, path)) = self
+            .editor
+            .session
+            .docs
+            .get(self.editor.session.active)
+            .map(|d| (d.uid, d.path.clone()))
+        else {
+            return;
+        };
+        if uid == self.active_uid {
+            return;
+        }
+        let old = self.take_doc_fields();
+        self.doc_stash.insert(self.active_uid, old);
+        self.leave_tab_transient();
+        if let Some(stash) = self.doc_stash.remove(&uid) {
+            self.put_doc_fields(stash);
+        } else if let Some(p) = path.as_deref() {
+            // A tab the engine opened itself (not through Palpa): adopt it from
+            // its path exactly like `open_dwg_in_new_tab` would.
+            self.adopt_tab_file(std::path::Path::new(p));
+        } else {
+            self.empty_doc_fields(DocKind::Canvas);
+        }
+        self.active_uid = uid;
+    }
+
+    /// Load the object list + native document of `path` into the live fields.
+    fn adopt_tab_file(&mut self, path: &std::path::Path) {
+        match open_any(path) {
+            Ok((drawing, cad)) => {
+                let kind = if cad.is_some() {
+                    DocKind::SourceDwg
+                } else {
+                    DocKind::Canvas
+                };
+                let mut objects = tianz::load(path).unwrap_or_default();
+                for o in &mut objects {
+                    if let Some(w) = &o.wall {
+                        if o.edit.measured_faces.is_none() {
+                            o.edit.measured_faces = live::measure_wall_faces(
+                                &drawing,
+                                (w.start[0], w.start[1]),
+                                (w.end[0], w.end[1]),
+                            );
+                        }
+                    }
+                }
+                self.empty_doc_fields(kind);
+                self.objects = objects;
+                self.cad_doc = cad;
+                self.source_path = Some(path.to_path_buf());
+            }
+            Err(e) => {
+                self.empty_doc_fields(DocKind::Canvas);
+                self.status = format!("载入 {} 失败：{e}", path.display());
+            }
+        }
+    }
+
+    // ── Native open/save requests from the CADCraft menu (P0-A) ────────────
+
+    /// Drain the open/save requests recorded by `filedlg::FileBridge` during
+    /// `editor.ui`: Palpa performs the action itself (or refuses with a
+    /// visible reason) instead of letting the engine open/write on its own.
+    fn process_file_requests(&mut self) {
+        if let Some(p) = self.file_bridge.take_open() {
+            let path = std::path::PathBuf::from(&p);
+            let ext = path
+                .extension()
+                .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            match ext.as_str() {
+                "dwg" | "dxf" => {
+                    self.open_dwg_in_new_tab(&path);
+                    self.push_history(format!("打开文件（菜单/快捷键）：{}", path.display()));
+                }
+                _ => {
+                    self.status = format!("Palpa 只能打开 .dwg / .dxf 图纸：{p}");
+                    self.push_history(self.status.clone());
+                }
+            }
+        }
+        if let Some(p) = self.file_bridge.take_save() {
+            let mut path = std::path::PathBuf::from(&p);
+            if path.extension().is_none() {
+                path.set_extension(if self.cad_doc.is_some() { "dwg" } else { "dxf" });
+            }
+            let ext = path
+                .extension()
+                .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            let same_as_source = match &self.source_path {
+                Some(src) => {
+                    src == &path
+                        || (src.canonicalize().ok().is_some()
+                            && src.canonicalize().ok() == path.canonicalize().ok())
+                }
+                None => false,
+            };
+            if same_as_source {
+                self.status = format!(
+                    "拒绝覆盖原图：{} 是当前源图纸；请另选文件名（Palpa 不覆盖已有文件）",
+                    path.display()
+                );
+                self.push_history(self.status.clone());
+                return;
+            }
+            if path.exists() {
+                self.status = format!(
+                    "目标文件已存在，拒绝覆盖：{}（请换一个文件名，Palpa 不覆盖已有文件）",
+                    path.display()
+                );
+                self.push_history(self.status.clone());
+                return;
+            }
+            match ext.as_str() {
+                "dwg" => self.save_dwg_copy_to(&path),
+                "dxf" => self.export_canvas_dxf_to(&path),
+                _ => {
+                    self.status = format!(
+                        "不支持的保存格式 .{ext}：Palpa 只写 .dwg（原生副本）或 .dxf（画布几何）"
+                    );
+                    self.push_history(self.status.clone());
+                }
+            }
+        }
+    }
+
+    /// 另存 DWG to a user-chosen path (never an existing file, never the source).
+    fn save_dwg_copy_to(&mut self, target: &std::path::Path) {
+        let res = match self.cad_doc.as_ref() {
+            Some(doc) => {
+                live::save_native_dwg_to(doc, self.source_path.as_deref(), target, &self.change_log)
+            }
+            None => Err(
+                "当前未载入原生 DWG 文档（例如来源是 DXF 或方案页签）；请改用「导出 DXF」保存画布几何"
+                    .into(),
+            ),
+        };
+        let msg = match res {
+            Ok((path, bytes, manifest)) => {
+                self.log_event(serde_json::json!({
+                    "kind": "save_dwg_copy",
+                    "file": path.file_name().map(|s| s.to_string_lossy().into_owned()),
+                    "bytes": bytes,
+                }));
+                format!(
+                    "已另存并回读校验通过：{}（{:.2} MB，含修改清单 {}；原图未改动）",
+                    path.display(),
+                    bytes as f64 / 1_048_576.0,
+                    manifest
+                        .file_name()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                )
+            }
+            Err(e) => format!("另存 DWG 失败：{e}"),
+        };
+        self.push_history(msg.clone());
+        self.status = msg;
+    }
+
+    /// 导出画布 DXF to a user-chosen path (canvas geometry only, verified by re-read).
+    fn export_canvas_dxf_to(&mut self, target: &std::path::Path) {
+        let res = match self.editor.session.doc() {
+            Ok(d) => live::export_drawing_dxf_to(d, target),
+            Err(e) => Err(format!("画布文档不可用：{e}")),
+        };
+        let msg = match res {
+            Ok((path, bytes)) => {
+                self.push_history(format!("导出 DXF：{}", path.display()));
+                format!(
+                    "已导出 DXF 并回读校验：{}（{:.1} KB；仅画布几何，不含原生 TCH 对象）",
+                    path.display(),
+                    bytes as f64 / 1024.0
+                )
+            }
+            Err(e) => format!("导出 DXF 失败：{e}"),
+        };
+        self.status = msg;
     }
 
     // ── Native quick edit on selected TCH object ─────────────────────────
@@ -3276,6 +3705,14 @@ impl PalpaWindow {
                     .color(TEXT_WEAK),
                 );
             }
+            // P0-D: as soon as a parameter drifts from the last successful solve,
+            // the shown plan is stale (view-only, export blocked).
+            let sig_now = plan_params_sig(&self.plan_form);
+            if self.plan_drawing.is_some()
+                && self.plan_solved_sig.as_deref() != Some(sig_now.as_str())
+            {
+                self.plan_stale = true;
+            }
             ui.add_space(4.0);
             if ui
                 .add(egui::Button::new(egui::RichText::new("求解排房").color(INK).strong()).fill(ACCENT))
@@ -3283,18 +3720,46 @@ impl PalpaWindow {
             {
                 do_solve = true;
             }
+            let export_ok = plan_export_allowed(self.plan_drawing.is_some(), self.plan_stale);
             if ui
-                .add_enabled(self.plan_drawing.is_some(), egui::Button::new("导出方案 DXF"))
+                .add_enabled(
+                    export_ok,
+                    egui::Button::new(format!(
+                        "导出方案 DXF（#{}，含基准+对比面板）",
+                        self.plan_run_count.max(1)
+                    )),
+                )
+                .on_hover_text(if self.plan_stale {
+                    "参数已改或上次求解失败：上次方案过期，不允许导出；请先重新求解"
+                } else {
+                    "导出最近一次成功求解的方案对比 DXF：基准 + 全部对比面板（不是当前视图范围）"
+                })
                 .clicked()
             {
                 do_export = true;
+            }
+            if self.plan_stale && self.plan_drawing.is_some() {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "参数已改变：上次方案（#{}）未按当前参数重算，仅供查看、不可导出。",
+                        self.plan_run_count.max(1)
+                    ))
+                    .small()
+                    .color(egui::Color32::from_rgb(0xE5, 0xA5, 0x4E)),
+                );
             }
             ui.add_space(6.0);
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(&self.plan_summary)
                         .small()
-                        .color(if self.plan_summary.is_empty() { TEXT_WEAK } else { ACCENT }),
+                        .color(if self.plan_summary.is_empty() {
+                            TEXT_WEAK
+                        } else if self.plan_stale {
+                            egui::Color32::from_rgb(0xE5, 0xA5, 0x4E)
+                        } else {
+                            ACCENT
+                        }),
                 )
                 .wrap(),
             );
@@ -3308,6 +3773,7 @@ impl PalpaWindow {
                 self.plan_form.length_mm = src.x1 - src.x0;
                 self.plan_form.depth_mm = src.y1 - src.y0;
                 self.plan_source = Some(src.clone());
+                self.plan_source_uid = Some(self.active_uid);
                 self.status = format!(
                     "带已取自源房间「{}」（{:.0}×{:.0} mm，{:.2} m²，handle {}）；求解后可「回到源房间」回溯",
                     src.label,
@@ -3323,6 +3789,14 @@ impl PalpaWindow {
             self.trace_plan_source();
         }
         if do_export {
+            if self.plan_stale {
+                self.status = format!(
+                    "方案导出被阻止：参数已改或上次求解失败，上次方案（#{}）已过期；请先重新求解",
+                    self.plan_run_count.max(1)
+                );
+                self.push_history(self.status.clone());
+                return;
+            }
             let source = self.source_path.clone();
             let res = match self.plan_drawing.as_ref() {
                 Some(d) => live::export_drawing_dxf(d, source.as_deref(), "_plan"),
@@ -3351,11 +3825,21 @@ impl PalpaWindow {
                     run.room_count,
                 );
                 self.plan_drawing = Some(run.drawing.clone());
+                self.plan_solved_sig = Some(plan_params_sig(&self.plan_form));
+                self.plan_stale = false;
                 self.plan_run_count += 1;
                 let framed = palpa_cad::preview::model_extents(&run.preview_drawing);
                 let title = format!("Palpa 方案 #{}", self.plan_run_count);
+                // The preview gets its own tab and its own (empty) document
+                // context; the solved plan stays the app-level planning result.
+                let prev = self.take_doc_fields();
+                self.doc_stash.insert(self.active_uid, prev);
+                self.leave_tab_transient();
                 let idx = self.editor.session.open_drawing(run.preview_drawing, &title, None);
                 self.editor.session.active = idx;
+                let uid = self.editor.session.docs[idx].uid;
+                self.empty_doc_fields(DocKind::PlanPreview);
+                self.active_uid = uid;
                 if !framed.is_empty() {
                     self.editor.session.docs[idx].set_view_quiet(cadcraft_engine::View {
                         center: framed.center(),
@@ -3374,7 +3858,10 @@ impl PalpaWindow {
                 }));
             }
             Err(e) => {
-                self.plan_summary = format!("排房求解失败：{e}");
+                // Keep the previous drawing for viewing only; it is no longer
+                // a result of the current parameters.
+                self.plan_stale = true;
+                self.plan_summary = format!("排房求解失败：{e}（上次方案已过期，不可导出）");
             }
         }
         self.status = self.plan_summary.clone();
@@ -3744,6 +4231,11 @@ impl PalpaWindow {
                 o.handle,
                 o.class
             );
+        } else if self.selected.take().is_some() {
+            // Clicking empty canvas clears the Palpa selection, so the panels
+            // are not left editing an object the user just clicked away from.
+            self.confirm_delete = None;
+            self.status = "点击空白：已清除选择".into();
         }
     }
 
@@ -3863,15 +4355,44 @@ impl PalpaWindow {
         let Some(src) = self.plan_source.clone() else {
             return;
         };
-        if !self.objects.iter().any(|o| o.handle == src.handle) {
+        let Some(uid) = self.plan_source_uid else {
+            self.status = "回溯源房间失败：排布带不是从房间取来的（没有来源页签）".into();
+            self.push_history(self.status.clone());
+            return;
+        };
+        let Some(idx) = self.editor.session.docs.iter().position(|d| d.uid == uid) else {
             self.status = format!(
-                "回溯源房间失败：当前图里已找不到 handle {}（可能换了图纸）",
+                "回溯源房间失败：来源图纸页签已关闭（原图应含 handle {}）；请重新打开源图后再试",
                 src.handle
             );
+            self.push_history(self.status.clone());
             return;
+        };
+        if idx != self.editor.session.active {
+            self.editor.session.active = idx;
+            self.sync_active_tab();
         }
-        self.editor.session.active = self.source_doc;
-        self.selected = Some(src.object);
+        // Re-find the room by its handle in the source tab (index only as fallback).
+        let Some(oi) = self
+            .objects
+            .iter()
+            .position(|o| o.handle == src.handle)
+            .or_else(|| {
+                self.objects
+                    .get(src.object)
+                    .filter(|o| o.handle == src.handle)
+                    .map(|_| src.object)
+            })
+        else {
+            self.status = format!(
+                "回溯源房间失败：来源图纸（{} 个对象）里已找不到 handle {}；可能该对象已被删除",
+                self.objects.len(),
+                src.handle
+            );
+            self.push_history(self.status.clone());
+            return;
+        };
+        self.selected = Some(oi);
         let index = self.editor.session.active;
         if let Some(state) = self.editor.session.docs.get_mut(index) {
             state.set_view_quiet(cadcraft_engine::View {
@@ -3919,14 +4440,17 @@ fn kv(ui: &mut egui::Ui, key: &str, value: &str) {
 
 fn main() -> eframe::Result<()> {
     let arg = std::env::args().nth(1).map(std::path::PathBuf::from);
-    let path = match arg.filter(|p| p.exists() || p.extension().is_some_and(|e| e == "dwg" || e == "dxf")) {
-        Some(p) if p.exists() => Some(p),
-        _ => tianz::default_sample_dwg(),
+    let (startup, is_sample) = match resolve_startup_path(arg) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("palpa-gui: {e}");
+            std::process::exit(2);
+        }
     };
+    let path = Some(startup);
 
     let mut session = Session::empty();
     let mut initial_view: Option<(f64, f64, f64, f64)> = None;
-    let mut source_doc = 0usize;
     let mut objects = Vec::new();
     let mut cad_doc: Option<acadrust::CadDocument> = None;
     if let Some(path) = &path {
@@ -3938,8 +4462,7 @@ fn main() -> eframe::Result<()> {
                     .unwrap_or_else(|| "drawing".to_string());
                 let framed = palpa_cad::preview::model_extents(&drawing);
                 let index =
-                    session.open_drawing(drawing, &title, None); // path=None → qsave routes to safe ui.saveas (no-op), never overwrites source DWG
-                source_doc = index;
+                    session.open_drawing(drawing, &title, None); // path=None → qsave routes to the Palpa file bridge, never overwrites the source DWG
                 if !framed.is_empty() {
                     session.docs[index].set_view_quiet(cadcraft_engine::View {
                         center: framed.center(),
@@ -3963,13 +4486,14 @@ fn main() -> eframe::Result<()> {
         }
     }
 
-    let mut editor = CadApp::new(
-        session,
-        Services {
-            pick_open: None,
-            pick_save: None,
-        },
-    );
+    let initial_uid = session.docs.first().map(|d| d.uid).unwrap_or(0);
+    let initial_kind = if cad_doc.is_some() {
+        DocKind::SourceDwg
+    } else {
+        DocKind::Canvas
+    };
+    let file_bridge = crate::filedlg::FileBridge::default();
+    let mut editor = CadApp::new(session, file_bridge.services());
     // Keep all CADCraft chrome enabled (defaults) alongside the outer Palpa panels.
     editor.ui.interface_language = cadcraft_ui_egui::i18n::Preference::Chinese;
 
@@ -4007,13 +4531,18 @@ fn main() -> eframe::Result<()> {
         filter: String::new(),
         dialog,
         dialog_rect: None,
-        status: "就绪：左栏可「另存 DWG / 导出 DXF」或切「规划排房」；参数框可应用到选中对象或放置新构件。"
-            .to_string(),
+        status: if is_sample {
+            "样图模式：未指定图纸路径，当前打开的是内置样图（文件 ▸ 打开 / ⌘O 可选择自己的 DWG/DXF；左栏可另存 DWG / 导出 DXF 或切「规划排房」）"
+                .to_string()
+        } else {
+            "就绪：左栏可「另存 DWG / 导出 DXF」或切「规划排房」；参数框可应用到选中对象或放置新构件。"
+                .to_string()
+        },
         command_input: String::new(),
         cmd_history: Vec::new(),
         show_history: false,
         frames: 0,
-        source_path: path,
+        source_path: path.clone(),
         cad_doc,
         change_log: Vec::new(),
         native_patch_count: 0,
@@ -4026,7 +4555,9 @@ fn main() -> eframe::Result<()> {
         plan_summary: String::new(),
         plan_run_count: 0,
         plan_source: None,
-        source_doc,
+        plan_source_uid: None,
+        plan_solved_sig: None,
+        plan_stale: false,
         demo_done: false,
         pending_view: initial_view.map(|(cx, cy, w, h)| (cx, cy, w, h, 5)),
         sym_dlg: None,
@@ -4039,14 +4570,26 @@ fn main() -> eframe::Result<()> {
         tool_dlg: None,
         info_win: None,
         annot_scale: 100.0,
+        active_uid: initial_uid,
+        active_kind: initial_kind,
+        doc_stash: HashMap::new(),
+        file_bridge,
     };
 
+    let window_title = format!(
+        "Palpa — {}{}",
+        path.as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        if is_sample { "（样图）" } else { "" }
+    );
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1680.0, 1000.0])
             .with_maximized(true)
             .with_min_inner_size([1100.0, 700.0])
-            .with_title("Palpa")
+            .with_title(window_title)
             .with_icon(window_icon()),
         ..Default::default()
     };
@@ -4189,5 +4732,38 @@ mod tests {
             plan_seed_from("TCH_SPACE", "0xFF20", &fields, 3).is_none(),
             "an L-shaped room has no rectangular band"
         );
+    }
+
+    #[test]
+    fn startup_path_never_substitutes_the_sample() {
+        // Explicit existing path → that file, not flagged as sample.
+        let tmp = std::env::temp_dir().join("palpa_startup_probe.dwg");
+        std::fs::write(&tmp, b"x").unwrap();
+        let (p, sample) = resolve_startup_path(Some(tmp.clone())).unwrap();
+        assert_eq!(p, tmp);
+        assert!(!sample);
+        // Explicit missing path → error, never the sample.
+        let missing = tmp.with_file_name("palpa_startup_missing_xyz.dwg");
+        let _ = std::fs::remove_file(&missing);
+        assert!(resolve_startup_path(Some(missing)).is_err());
+        // No argument → the sample, flagged as such.
+        if tianz::default_sample_dwg().is_some() {
+            let (_, sample) = resolve_startup_path(None).unwrap();
+            assert!(sample);
+        }
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn plan_export_requires_a_fresh_solve() {
+        let base = live::PlanForm::default();
+        let sig = plan_params_sig(&base);
+        assert_eq!(sig, plan_params_sig(&live::PlanForm::default()));
+        let mut changed = base.clone();
+        changed.length_mm += 500.0;
+        assert_ne!(sig, plan_params_sig(&changed), "any parameter change drifts the signature");
+        assert!(plan_export_allowed(true, false));
+        assert!(!plan_export_allowed(true, true), "stale result cannot be exported");
+        assert!(!plan_export_allowed(false, false), "nothing to export before solving");
     }
 }

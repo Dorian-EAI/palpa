@@ -896,30 +896,42 @@ pub fn save_native_dwg_verified(
     log: &[Value],
 ) -> Result<(PathBuf, u64, PathBuf), String> {
     let path = non_clobber_path(source, "dwg", "");
-    if path.exists() {
-        return Err(format!("目标文件已存在，拒绝覆盖：{}", path.display()));
+    save_native_dwg_to(doc, source, &path, log)
+}
+
+/// Write `cad_doc` to an explicit `target` path and verify by re-reading it
+/// from disk. `target` must not exist yet (Palpa never overwrites a file).
+/// Also writes `<stem>.changes.json` next to it.
+pub fn save_native_dwg_to(
+    doc: &CadDocument,
+    source: Option<&Path>,
+    target: &Path,
+    log: &[Value],
+) -> Result<(PathBuf, u64, PathBuf), String> {
+    if target.exists() {
+        return Err(format!("目标文件已存在，拒绝覆盖：{}", target.display()));
     }
-    writeback::save_dwg(doc, &path)?;
-    let bytes = std::fs::metadata(&path)
+    writeback::save_dwg(doc, target)?;
+    let bytes = std::fs::metadata(target)
         .map(|m| m.len())
         .map_err(|e| format!("读取刚写出的 DWG 失败：{e}"))?;
     if bytes == 0 {
         return Err("写出的 DWG 为 0 字节".into());
     }
     // Roundtrip-open verification from disk.
-    writeback::load_doc(&path)?;
-    let manifest_path = path.with_extension("changes.json");
+    writeback::load_doc(target)?;
+    let manifest_path = target.with_extension("changes.json");
     let manifest = json!({
         "schema": 1,
-        "source": source.map(|p| p.file_name().map(|s| s.to_string_lossy().into_owned())).flatten(),
-        "output_dwg": path.file_name().map(|s| s.to_string_lossy().into_owned()),
+        "source": source.and_then(|p| p.file_name()).map(|s| s.to_string_lossy().into_owned()),
+        "output_dwg": target.file_name().map(|s| s.to_string_lossy().into_owned()),
         "verified_reload": true,
         "note": "原生 TCH 修改写入重编码的自定义对象记录；画布/新建构件写入 PALPA_TCH 等图层的标准几何实体。源文件未被修改。",
         "events": log,
     });
     let text = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
     std::fs::write(&manifest_path, text).map_err(|e| format!("写修改清单失败：{e}"))?;
-    Ok((path, bytes, manifest_path))
+    Ok((target.to_path_buf(), bytes, manifest_path))
 }
 
 /// Export the canvas `Drawing` as a new non-clobbering ASCII DXF and verify it
@@ -930,11 +942,20 @@ pub fn export_drawing_dxf(
     tag: &str,
 ) -> Result<(PathBuf, u64), String> {
     let path = non_clobber_path(source, "dxf", tag);
-    let written = palpa_cad::dxf::write(drawing, &path)?;
-    let disk = std::fs::read(&path).map_err(|e| format!("读取刚写出的 DXF 失败：{e}"))?;
+    export_drawing_dxf_to(drawing, &path)
+}
+
+/// Export the canvas `Drawing` as ASCII DXF to an explicit `target` (must not
+/// exist) and verify by parsing the written bytes back.
+pub fn export_drawing_dxf_to(drawing: &Drawing, target: &Path) -> Result<(PathBuf, u64), String> {
+    if target.exists() {
+        return Err(format!("目标文件已存在，拒绝覆盖：{}", target.display()));
+    }
+    let written = palpa_cad::dxf::write(drawing, target)?;
+    let disk = std::fs::read(target).map_err(|e| format!("读取刚写出的 DXF 失败：{e}"))?;
     palpa_cad::dxf::read(&disk, "verify.dxf")?;
     let _ = written;
-    Ok((path, disk.len() as u64))
+    Ok((target.to_path_buf(), disk.len() as u64))
 }
 
 // ── Planning (`palpa-plan` + `palpa-cad::scheme`) integrated into GUI ──────

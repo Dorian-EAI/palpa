@@ -403,3 +403,13 @@ python3 tools/arx/winres.py strings out/arx/sys24x64/tch_kerncmd.arx --json out/
 - **G 49 条**：轴网扩展 12、图块/单元格 12、工具 10（`TInplaceEdit`/`Tclip`/`TCutDrawing`/`FillImage` 等）、楼梯其余（`TAStair`/`TCStair`/`TLinkHand`）、`TKickBoard`、`TTextAtrExc`、`wordcoord`/`TCheckCoord`、墙体 3 条几何、`TConvertReliefmap` 等。
 - **K 61 / L 40**：三维内核与外部库/规范/Office-WPS/工程级服务；不伪造。`U` 0（已全部接入）。
 
+### 十一版（2026-12-29）：GUI 易用性批次 1 — 文件入口 / 页签归属 / 方案时效 / 选中
+
+按 `docs/GUI-UX-HANDOFF.md` 修复 P0-A/B/D 与 P1-E，完整记录见 [GUI-UX-ROUND1](GUI-UX-ROUND1.md)：
+
+- **P0-A 文件入口**：`resolve_startup_path` 对不存在的显式路径报错退出（exit 2），不再静默开样图；无参启动在窗口标题与状态行标明「样图模式」。新增 `filedlg.rs`：macOS 原生打开/另存对话框只把路径记入 `FileBridge` 并返回 `None`（CADCraft 不再自行打开或写画布-only 文件），下一帧由 Palpa 执行 `open_dwg_in_new_tab` / `save_native_dwg_to` / `export_drawing_dxf_to`；目标等于源图或已存在一律拒绝。
+- **P0-B 页签归属**：`DocKind` + `DocStash`（键 `DocState.uid`，关闭页签导致索引位移不错位）保存每页签 objects / cad_doc / source_path / change_log / native_patch_count / selected / sym_instances / room_accum / mono_backup / native_qe；`sync_active_tab` 在 `ui()` 开头与 `editor.ui()` 后调用；切页退出取点/放置、关闭参数窗与确认；方案预览页签独立空上下文；`plan_source_uid` + handle 重找替代旧 `source_doc` 下标回溯。实机钩子 `PALPA_GUI_DEMO=tab_switch_check` → `A(259) B(352) open_ok=true back_ok=true fwd_ok=true -> PASS`（`out/gui-rea/19-tab-switch-check.png`）。
+- **P0-D 方案时效**：`plan_params_sig` / `plan_solved_sig` / `plan_stale`；参数改动或求解失败即过期，导出按钮禁用、求解按钮下方出现警示行，`plan_export_allowed` 守卫导出并单测；导出按钮标明「#N，含基准+对比面板」（`out/gui-rea/20-plan-stale-export-blocked.png`）。
+- **P1-E 选中与退出**：`pick_object` 按绘制几何距离（墙面线/洞口框/柱轮廓/踏步）；`TCH_SPACE` 原生边界多边形区域命中仅作兜底（墙/门窗/柱仍优先）；非墙命中在墙距离 + 50 mm 内优先（点门框选中门窗）；空白点击清除选中。
+- **未做**：P0-C 撤销与原生写回同步（undo 栈不含原生文档/对象，仍是下一批第一优先）、关闭确认 Save 分支接管、P1-F 输入反馈、批次 3 布局精简。
+- 测试：`cargo test --workspace` **206 passed / 0 failed / 0 warnings**（+5 新单测）。

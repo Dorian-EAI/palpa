@@ -141,7 +141,7 @@
 | 编号复位 | `TResetLabPos` | N2 原生待逆 | 编号复位：编号文字位置字段（s198/pt180）语义未实测 | TCH_OPENING.v9 s198/pt180（未实证） |
 | 编号后缀 | `TLabelFix` | N2 原生待逆 | 编号后缀：v9 文本流编号字符串 s198 语义未实证，需样本对照 | TCH_OPENING.v9 s198（未实证） |
 | 门窗检查 | `TValidOp` | G 普通几何/文字可做 | 门窗检查：遍历已解析 TCH_OPENING 校验宽/高/门槛/重叠并出表（只读，可立即做） | TCH_OPENING.v9; 对话框 5160 |
-| 门窗表 | `TStatOp` | G 普通几何/文字可做 | 门窗表：由 TCH_OPENING 实例宽/高/门槛/类型汇总生成普通线+文字表格 | TCH_OPENING.v9; 对话框 5328 |
+| 门窗表 | `TStatOp` | G 普通几何/文字可做 | 门窗表：由 TCH_OPENING 实例宽/高/门槛/类型汇总生成普通线+文字表格 | TCH_OPENING.v9（门窗表对话框待核，5328 为面积统计） |
 | 门窗总表 | `TPrjOP` | L 需专有库/规范/外部模块 | 门窗总表：全工程多图纸汇总，依赖工程管理（多图纸项目数据库） | — |
 | 加装饰套 | `TOpeningSlot` | N2 原生待逆 | 加装饰套：与门窗套同属 TDbOpeningSlot 原生类（schema 未闭合） | TDbOpeningSlot |
 | 窗棂展开 | `TExpWinFrame` | N2 原生待逆 | 窗棂展开：窗棂为门窗子对象/原生参数展开，需逆向 TDbOpening 子结构 | 对话框 5035/5036/5047 |
