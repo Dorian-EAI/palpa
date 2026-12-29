@@ -64,7 +64,7 @@ TAB-SWITCH-CHECK A(259 objects) B(352 objects) open_ok=true back_ok=true fwd_ok=
 
 | 项 | 现状 | 说明 |
 |---|---|---|
-| **P0-C 撤销与持久化** | 未修 | CADCraft 的 undo 快照只含画布 `Drawing` + 选区（`DocState.undo: Vec<Snapshot>`），原生 `cad_doc`、`objects`、`change_log` 不在其内。撤销/重做后另存 DWG 仍会写出改后原生字段。修复需要为每类改原生字段的编辑建立与 undo 栈对齐的原生快照（或改成单栈驱动三写），并对全部 93 个写路径补测；本轮没做，**这是下一批第一优先**。 |
+| **P0-C 撤销与持久化** | 已在批次 2 修复（见 [GUI-UX-ROUND2](GUI-UX-ROUND2.md)） | 本批未做时的状态：CADCraft 的 undo 快照只含画布 `Drawing` + 选区，原生 `cad_doc`、`objects`、`change_log` 不在其内，撤销/重做后另存 DWG 仍写出改后原生字段。ROUND2 加了与 undo/redo 栈对齐的原生快照日志（`palpa_tx!` 宏 + 原生-only 命令日志 + 对话框应用前快照），实机 `undo_check` 验证 undo/redo 与撤销后写盘重读均回到原值。 |
 | 关闭确认里的 Save 分支 | 部分 | `closing.rs` 的 `Choice::Save` 同步检查 `!d.is_dirty()`；`pick_save` 返回 `None`，所以第一次会提示 "was not saved; it stays open"，下一帧 Palpa 才真正落盘（状态行给出已写出路径）。再次关闭可正常处理。需要接管关闭流程才能一致。 |
 | 顶栏 CADCraft 保存提示语义 | 未改 | 保存后状态行给出路径；画布内只用 CADCraft 原生绘图命令绘制、未进 `cad_doc` 的实体不在 DWG 副本内（只在 `Drawing`），尚未在保存消息里逐项列出这类「仅画布可见内容」。 |
 | 左栏「另存 DWG」选路径 | 未改 | 仍自动写 `<源名>_palpa.dwg`（非覆盖）；要选路径走 文件 ▸ 另存为 / ⌘S。 |

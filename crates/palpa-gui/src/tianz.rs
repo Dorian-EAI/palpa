@@ -152,6 +152,7 @@ pub struct EditState {
     pub base_faces_moved: bool,
 }
 
+#[derive(Clone)]
 pub struct TchObject {
     pub handle: String,
     pub class: String,

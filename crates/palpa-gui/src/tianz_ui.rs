@@ -1207,10 +1207,12 @@ fn row(ui: &mut egui::Ui, key: &str, value: &str) {
 #[derive(Default)]
 pub struct DialogFrame {
     pub rect: Option<egui::Rect>,
-    /// `apply_dialog` succeeded into `objects[selected]` this frame.
-    pub applied: bool,
     /// Dialog (with its current parameters) cloned when「放置新…」was clicked.
     pub place_dialog: Option<ActiveDialog>,
+    /// Set when 确定 was clicked: the caller applies it itself (so it can
+    /// snapshot the native state *before* `objects[selected]` is touched), then
+    /// reports the outcome in `status`.
+    pub apply_request: Option<ActiveDialog>,
 }
 
 pub fn show_dialog(
@@ -1218,7 +1220,7 @@ pub fn show_dialog(
     active: &mut Option<ActiveDialog>,
     objects: &mut [TchObject],
     selected: Option<usize>,
-    status: &mut String,
+    _status: &mut String,
 ) -> DialogFrame {
     let Some(mut dialog) = active.take() else {
         return DialogFrame::default();
@@ -1254,20 +1256,10 @@ pub fn show_dialog(
             }
         });
     let rect = window.map(|w| w.response.rect);
-    let mut applied_ok = false;
     if apply {
-        let result = match selected {
-            Some(i) if i < objects.len() => apply_dialog(&dialog, &mut objects[i]),
-            _ => Err("先选择对象（右侧「特性」列表或画布点选）再应用".to_string()),
-        };
-        match result {
-            Ok(msg) => {
-                *status = msg;
-                applied_ok = true;
-            }
-            Err(err) => *status = format!("未应用：{err}"),
-        }
+        open = true; // keep the dialog open after 确定
     }
+    let apply_request = if apply { Some(dialog.clone()) } else { None };
     if place {
         open = false;
     }
@@ -1277,8 +1269,8 @@ pub fn show_dialog(
     }
     DialogFrame {
         rect,
-        applied: applied_ok,
         place_dialog,
+        apply_request,
     }
 }
 

@@ -183,6 +183,8 @@ struct DocStash {
     room_accum: Option<Vec<(usize, f64, String)>>,
     mono_backup: Option<Vec<(String, palpa_cad::doc::color::Color)>>,
     native_qe: NativeQeState,
+    undo_native: Vec<Option<NativeSnap>>,
+    redo_native: Vec<Option<NativeSnap>>,
 }
 
 /// Signature of every planning parameter that feeds `palpa_plan::solve`.
@@ -238,6 +240,30 @@ fn resolve_startup_path(
             ),
         },
     }
+}
+
+/// Native (non-canvas) state of one tab captured for undo/redo (P0-C).
+struct NativeSnap {
+    objects: Vec<tianz::TchObject>,
+    cad_doc: Option<acadrust::CadDocument>,
+    change_log: Vec<serde_json::Value>,
+    native_patch_count: usize,
+    sym_instances: Vec<crate::symbols::SymInstance>,
+}
+
+/// Canvas edit transaction with native-state journalling (P0-C).
+/// Same arguments as `live::edit_drawing_tx(&mut self.editor.session, label, |d| …)`,
+/// but the native state before the edit is stored next to the CADCraft undo
+/// snapshot, so Undo/Redo restores `objects`, `cad_doc` and `change_log` too.
+macro_rules! palpa_tx {
+    ($self:ident, $label:expr, $f:expr) => {{
+        $self.sync_undo_state();
+        let snap = $self.capture_native_snap();
+        let before_len = $self.undo_stack_len();
+        let ok = live::edit_drawing_tx(&mut $self.editor.session, $label, $f);
+        $self.record_edit_undo(ok, before_len, snap);
+        ok
+    }};
 }
 
 struct PalpaWindow {
@@ -306,6 +332,10 @@ struct PalpaWindow {
     plan_stale: bool,
     /// Native open/save requests recorded by `filedlg::FileBridge`.
     file_bridge: crate::filedlg::FileBridge,
+    /// Native-state journal parallel to the active tab's CADCraft undo stack.
+    undo_native: Vec<Option<NativeSnap>>,
+    /// Native-state journal parallel to the active tab's CADCraft redo stack.
+    redo_native: Vec<Option<NativeSnap>>,
 }
 
 #[derive(Clone, Debug)]
@@ -381,6 +411,7 @@ impl eframe::App for PalpaWindow {
         self.frames = self.frames.saturating_add(1);
         // A tab may have been switched by the engine since the last frame.
         self.sync_active_tab();
+        self.sync_undo_state();
         if ctx.input(|i| i.key_pressed(egui::Key::F2)) {
             self.show_history = !self.show_history;
         }
@@ -408,6 +439,9 @@ impl eframe::App for PalpaWindow {
         // click there may have switched tabs or requested open/save this frame.
         self.sync_active_tab();
         self.process_file_requests();
+        // CADCraft handles its own Undo/Redo (Ctrl+Z, menu, command line) inside
+        // `editor.ui`: bring the native state along with the canvas it restored.
+        self.sync_undo_state();
         // Re-apply framing view for a few frames after editor.ui so CADCraft's
         // tab-switch view restore cannot clobber a freshly opened tab's framing.
         if let Some((cx, cy, w, h, mut left)) = self.pending_view.take() {
@@ -443,8 +477,23 @@ impl eframe::App for PalpaWindow {
             &mut self.status,
         );
         self.dialog_rect = frame.rect;
-        if frame.applied {
-            self.after_object_edited(selected);
+        if let Some(d) = frame.apply_request {
+            // Snapshot the native state BEFORE `apply_dialog` touches `objects[i]`
+            // so Undo restores the state before the whole dialog apply (P0-C).
+            let pre = self.capture_native_snap();
+            let res = match selected {
+                Some(i) if i < self.objects.len() => {
+                    tianz_ui::apply_dialog(&d, &mut self.objects[i])
+                }
+                _ => Err("先选择对象（右侧「特性」列表或画布点选）再应用".to_string()),
+            };
+            match res {
+                Ok(msg) => {
+                    self.status = msg;
+                    self.after_object_edited_with_pre(selected, Some(pre));
+                }
+                Err(err) => self.status = format!("未应用：{err}"),
+            }
         }
         if let Some(d) = frame.place_dialog {
             self.start_place_from_dialog(d);
@@ -509,7 +558,7 @@ impl PalpaWindow {
                 let pts = [(base.0 + 800.0, base.1 + 800.0), (base.0 + 4800.0, base.1 + 800.0)];
                 for pt in pts {
                     let mut step = PlaceStep::Rejected("none".into());
-                    live::edit_drawing_tx(&mut self.editor.session, "放置新构件", |d| {
+                    palpa_tx!(self, "放置新构件", |d| {
                         step = job.click(pt, &mut self.objects, &mut self.place_seq, d, self.cad_doc.as_mut());
                         matches!(step, PlaceStep::Placed { .. })
                     });
@@ -539,7 +588,7 @@ impl PalpaWindow {
                 let pts = [(base.0 + 1500.0, base.1 - 9000.0), (base.0 + 1500.0, base.1 - 4000.0)];
                 for pt in pts {
                     let mut step = PlaceStep::Rejected("none".into());
-                    live::edit_drawing_tx(&mut self.editor.session, "放置楼梯几何", |d| {
+                    palpa_tx!(self, "放置楼梯几何", |d| {
                         step = job.click(pt, &mut self.objects, &mut self.place_seq, d, self.cad_doc.as_mut());
                         matches!(step, PlaceStep::Placed { .. })
                     });
@@ -587,7 +636,7 @@ impl PalpaWindow {
                 if let Ok((_, pr)) = crate::symbols::generate(crate::symbols::SymbolKind::DrawingName, &crate::symbols::SymParams { title: "一层平面示意图".into(), scale: "1:100".into(), h: 380.0, ..Default::default() }, (origin.0 + 5400.0, origin.1 - 3200.0), origin) {
                     all_prims.extend(pr);
                 }
-                live::edit_drawing_tx(&mut self.editor.session, "生成轴网与建筑符号", |d| {
+                palpa_tx!(self, "生成轴网与建筑符号", |d| {
                     let inst = crate::symbols::emit(d, self.cad_doc.as_mut(), "轴网与符号组合", origin, &all_prims);
                     let n = inst.canvas_handles.len();
                     self.sym_instances.push(inst);
@@ -660,6 +709,73 @@ impl PalpaWindow {
                 self.status = msg.clone();
                 self.push_history(msg);
             }
+            "undo_check" => {
+                // P0-C: dialog-apply edit on a wall, then Undo, then Redo; the
+                // native state (objects + cad_doc) must follow each step.
+                let Some(i) = self
+                    .objects
+                    .iter()
+                    .position(|o| o.class == "TCH_WALL" && o.wall.is_some())
+                else {
+                    eprintln!("UNDO-CHECK FAIL: startup drawing has no wall");
+                    return;
+                };
+                let sel = Some(i);
+                let before_fields = serde_json::to_value(&self.objects[i].fields).unwrap();
+                let before_doc = self.cad_doc.clone();
+                let mut p = tianz_ui::WallParams::from_selection(Some(&self.objects[i]));
+                p.left = 260.0;
+                p.right = 260.0;
+                p.height = 3600.0;
+                let pre = self.capture_native_snap();
+                let applied = tianz_ui::apply_dialog(&tianz_ui::ActiveDialog::Wall(p), &mut self.objects[i]).is_ok();
+                if applied {
+                    self.status = "墙体参数已应用（undo_check）".into();
+                    self.after_object_edited_with_pre(sel, Some(pre));
+                }
+                let after_fields = serde_json::to_value(&self.objects[i].fields).unwrap();
+                let after_doc = self.cad_doc.clone();
+                let changed = applied && before_fields != after_fields;
+                // Undo: drawing + objects + cad_doc go back to the pre-edit state.
+                let undo = self.editor.session.undo().ok().flatten();
+                self.sync_undo_state();
+                let undo_ok = undo.is_some()
+                    && serde_json::to_value(&self.objects[i].fields).unwrap() == before_fields
+                    && self.cad_doc == before_doc;
+                // Disk check (T3): saving the undone document and decoding the
+                // DWG again must give the original wall faces, not 260/3600.
+                let mut disk_undo_ok = false;
+                if undo_ok {
+                    let tmp = std::env::temp_dir()
+                        .join(format!("palpa_undo_check_{}.dwg", std::process::id()));
+                    let _ = std::fs::remove_file(&tmp);
+                    if let Some(doc) = self.cad_doc.as_ref() {
+                        if live::save_native_dwg_to(doc, None, &tmp, &[]).is_ok() {
+                            if let Ok(list) = tianz::load(&tmp) {
+                                let h = self.objects[i].handle.clone();
+                                let w0 = self.objects[i].wall.as_ref().map(|w| w.faces);
+                                disk_undo_ok = list
+                                    .iter()
+                                    .any(|o| o.handle == h && o.wall.as_ref().map(|w| w.faces) == w0);
+                            }
+                            let _ = std::fs::remove_file(&tmp);
+                        }
+                    }
+                }
+                // Redo: everything back to the post-edit state.
+                let redo = self.editor.session.redo().ok().flatten();
+                self.sync_undo_state();
+                let redo_ok = redo.is_some()
+                    && serde_json::to_value(&self.objects[i].fields).unwrap() == after_fields
+                    && self.cad_doc == after_doc;
+                let msg = format!(
+                    "UNDO-CHECK applied={applied} changed={changed} undo_ok={undo_ok} disk_undo_ok={disk_undo_ok} redo_ok={redo_ok} -> {}",
+                    if applied && changed && undo_ok && disk_undo_ok && redo_ok { "PASS" } else { "FAIL" }
+                );
+                eprintln!("{msg}");
+                self.status = msg.clone();
+                self.push_history(msg);
+            }
             _ => {}
         }
     }
@@ -714,7 +830,7 @@ impl PalpaWindow {
             return;
         }
         let n_seg = segs.len();
-        live::edit_drawing_tx(&mut self.editor.session, "生成房间轮廓", |d| {
+        palpa_tx!(self, "生成房间轮廓", |d| {
             d.ensure_layer("ROOM_POLY");
             for (a, b) in &segs {
                 let kind = palpa_cad::doc::EntityKind::Line(palpa_cad::doc::Line {
@@ -780,7 +896,7 @@ impl PalpaWindow {
             return;
         };
         let new_on = !cur_on;
-        live::edit_drawing_tx(&mut self.editor.session, "轴号显隐", |d| {
+        palpa_tx!(self, "轴号显隐", |d| {
             if let Some(l) = d.layer_mut(crate::symbols::LAYER_AXIS_LABEL) {
                 l.on = new_on;
             }
@@ -807,7 +923,7 @@ impl PalpaWindow {
                 .collect::<Vec<u64>>()))
             .unwrap_or_default();
         let n_canvas = handles.len();
-        live::edit_drawing_tx(&mut self.editor.session, "删除轴号", |d| {
+        palpa_tx!(self, "删除轴号", |d| {
             for h in &handles {
                 d.remove_entity(palpa_cad::doc::Handle(*h));
             }
@@ -865,7 +981,7 @@ impl PalpaWindow {
         }
 
         let u_for_canvas = updates.clone();
-        live::edit_drawing_tx(&mut self.editor.session, "重排轴号", |d| {
+        palpa_tx!(self, "重排轴号", |d| {
             if let Some(st) = d.space_mut(&palpa_cad::doc::Space::Model) {
                 for (h, _, _, txt) in &u_for_canvas {
                     st.modify(palpa_cad::doc::Handle(*h), |ent| {
@@ -895,7 +1011,7 @@ impl PalpaWindow {
                 return;
             }
             let mut backup = Vec::new();
-            live::edit_drawing_tx(&mut self.editor.session, "图变单色", |d| {
+            palpa_tx!(self, "图变单色", |d| {
                 for l in &mut d.layers {
                     backup.push((l.name.clone(), l.color));
                     l.color = Color::True(Rgb(0xD8, 0xE2, 0xF0));
@@ -909,7 +1025,7 @@ impl PalpaWindow {
                 self.status = "颜色恢复：当前未开启图变单色（图层保持原色）".into();
                 return;
             };
-            live::edit_drawing_tx(&mut self.editor.session, "颜色恢复", |d| {
+            palpa_tx!(self, "颜色恢复", |d| {
                 for (name, col) in &backup {
                     if let Some(l) = d.layer_mut(name) {
                         l.color = *col;
@@ -932,8 +1048,7 @@ impl PalpaWindow {
         }
         let base_y = self.sym_instances[indices[0]].anchor.1;
         let mut moved = 0usize;
-        let cad_doc = &mut self.cad_doc;
-        live::edit_drawing_tx(&mut self.editor.session, "符号对齐", |d| {
+        palpa_tx!(self, "符号对齐", |d| {
             for &i in &indices {
                 let dy = base_y - self.sym_instances[i].anchor.1;
                 if dy.abs() < 1e-6 {
@@ -944,7 +1059,7 @@ impl PalpaWindow {
             }
             true
         });
-        if let Some(doc) = cad_doc.as_mut() {
+        if let Some(doc) = self.cad_doc.as_mut() {
             for &i in &indices {
                 let dy = base_y - self.sym_instances[i].anchor.1;
                 if dy.abs() < 1e-6 {
@@ -1118,7 +1233,7 @@ impl PalpaWindow {
             let inst = &self.sym_instances[idx];
             (inst.label_ch.unwrap(), inst.label_nh)
         };
-        live::edit_drawing_tx(&mut self.editor.session, "标高改值", |d| {
+        palpa_tx!(self, "标高改值", |d| {
             if let Some(st) = d.space_mut(&palpa_cad::doc::Space::Model) {
                 st.modify(palpa_cad::doc::Handle(ch), |ent| {
                     if let palpa_cad::doc::EntityKind::Text(t) = &mut ent.kind {
@@ -1268,6 +1383,8 @@ impl PalpaWindow {
             room_accum: self.room_accum.take(),
             mono_backup: self.mono_backup.take(),
             native_qe: std::mem::take(&mut self.native_qe),
+            undo_native: std::mem::take(&mut self.undo_native),
+            redo_native: std::mem::take(&mut self.redo_native),
         }
     }
 
@@ -1283,6 +1400,8 @@ impl PalpaWindow {
         self.room_accum = s.room_accum;
         self.mono_backup = s.mono_backup;
         self.native_qe = s.native_qe;
+        self.undo_native = s.undo_native;
+        self.redo_native = s.redo_native;
     }
 
     fn empty_doc_fields(&mut self, kind: DocKind) {
@@ -1297,6 +1416,113 @@ impl PalpaWindow {
         self.room_accum = None;
         self.mono_backup = None;
         self.native_qe = NativeQeState::default();
+        self.undo_native.clear();
+        self.redo_native.clear();
+    }
+
+    // ── Undo/redo journalling of the native state (P0-C) ───────────────────
+
+    fn capture_native_snap(&self) -> NativeSnap {
+        NativeSnap {
+            objects: self.objects.clone(),
+            cad_doc: self.cad_doc.clone(),
+            change_log: self.change_log.clone(),
+            native_patch_count: self.native_patch_count,
+            sym_instances: self.sym_instances.clone(),
+        }
+    }
+
+    fn restore_native_snap(&mut self, s: NativeSnap) {
+        self.objects = s.objects;
+        self.cad_doc = s.cad_doc;
+        self.change_log = s.change_log;
+        self.native_patch_count = s.native_patch_count;
+        self.sym_instances = s.sym_instances;
+        if self.selected.is_some_and(|i| i >= self.objects.len()) {
+            self.selected = None;
+        }
+        // Any dialog / pending confirmation pointed at the old objects.
+        self.confirm_delete = None;
+        self.dialog = None;
+        self.dialog_rect = None;
+    }
+
+    fn undo_stack_len(&self) -> usize {
+        self.editor.session.state().map(|st| st.undo.len()).unwrap_or(0)
+    }
+
+    /// Keep the native journal aligned with the active tab's CADCraft undo and
+    /// redo stacks:
+    /// - undo (undo shrinks, redo grows): restore the native snapshot of every
+    ///   undone step, parking the state we leave on the redo journal;
+    /// - redo (redo shrinks, undo grows): re-apply those snapshots;
+    /// - cleared stacks / undo marks: forget journal entries without restoring;
+    /// - engine-pushed entries (CADCraft's own commands) keep native state and
+    ///   get a `None` slot.
+    fn sync_undo_state(&mut self) {
+        let (u, r) = match self.editor.session.state() {
+            Ok(st) => (st.undo.len(), st.redo.len()),
+            Err(_) => return,
+        };
+        while self.undo_native.len() > u && self.redo_native.len() < r {
+            match self.undo_native.pop() {
+                Some(Some(snap)) => {
+                    let cur = self.capture_native_snap();
+                    self.restore_native_snap(snap);
+                    self.redo_native.push(Some(cur));
+                }
+                Some(None) | None => self.redo_native.push(None),
+            }
+        }
+        while self.redo_native.len() > r && self.undo_native.len() < u {
+            match self.redo_native.pop() {
+                Some(Some(snap)) => {
+                    let cur = self.capture_native_snap();
+                    self.restore_native_snap(snap);
+                    self.undo_native.push(Some(cur));
+                }
+                Some(None) | None => self.undo_native.push(None),
+            }
+        }
+        if self.undo_native.len() > u {
+            self.undo_native.truncate(u);
+        }
+        if self.redo_native.len() > r {
+            self.redo_native.truncate(r);
+        }
+        while self.undo_native.len() < u {
+            self.undo_native.push(None);
+        }
+        while self.redo_native.len() < r {
+            self.redo_native.push(None);
+        }
+    }
+
+    /// After a `palpa_tx!` edit: attach `pre` to the undo entry the edit pushed.
+    fn record_edit_undo(&mut self, ok: bool, before_len: usize, pre: NativeSnap) {
+        if !ok {
+            self.sync_undo_state();
+            return;
+        }
+        let after = self.undo_stack_len();
+        if self.undo_native.len() == before_len && after == before_len + 1 {
+            // The push cleared the redo stack; record the pre-edit native state.
+            self.redo_native.clear();
+            self.undo_native.push(Some(pre));
+        } else {
+            // Undo grouping disabled or marks moved the stack: reconcile generically.
+            self.sync_undo_state();
+        }
+    }
+
+    /// Record an undo step for an edit that changed only native data / objects
+    /// (no canvas change): pushes a CADCraft undo entry with the unchanged
+    /// drawing so Ctrl+Z steps back over it, and journals `pre` for that step.
+    fn record_native_only_undo(&mut self, label: &str, pre: NativeSnap) {
+        self.sync_undo_state();
+        let before = self.undo_stack_len();
+        let pushed = live::edit_drawing_tx(&mut self.editor.session, label, |_| true);
+        self.record_edit_undo(pushed, before, pre);
     }
 
     /// Close the per-document transient UI when the active tab changes:
@@ -1561,6 +1787,7 @@ impl PalpaWindow {
             }
         }
 
+        let undo_pre = self.capture_native_snap();
         let target_handle = self.objects[i].edit.native_tch_handle.clone().unwrap_or_else(|| self.objects[i].handle.clone());
         let schema_dir = tianz::schema_dir();
         let res = self.cad_doc.as_mut().map(|doc| {
@@ -1600,6 +1827,7 @@ impl PalpaWindow {
                     "changed": log_fields,
                 }));
                 self.status = format!("已原生改写 {} {} 的字段（自校验通过；改动：{}）。点左上「另存 DWG」落盘，不覆盖原图！", class, target_handle, rep.changed.join("; "));
+                self.record_native_only_undo("原生字段改写", undo_pre);
                 self.push_history(self.status.clone());
             }
             Some(Err(e)) => {
@@ -1637,6 +1865,13 @@ impl PalpaWindow {
     /// (with undo snapshot), sync standard geometry in `cad_doc`, and patch the
     /// native `TCH_*` custom record bitstream in `cad_doc`.
     fn after_object_edited(&mut self, sel: Option<usize>) {
+        self.after_object_edited_with_pre(sel, None);
+    }
+
+    /// Same as `after_object_edited`; `pre` is the native snapshot captured
+    /// before `apply_dialog` touched `objects[i]` (P0-C: the undo entry has to
+    /// restore the state before the whole dialog apply, not halfway through).
+    fn after_object_edited_with_pre(&mut self, sel: Option<usize>, pre: Option<NativeSnap>) {
         let Some(i) = sel.filter(|i| *i < self.objects.len()) else {
             return;
         };
@@ -1646,28 +1881,30 @@ impl PalpaWindow {
         let mut face_move_note: Option<String> = None;
         let is_wall = matches!(class.as_str(), "TCH_WALL" | "TCH_CURTAIN_WALL");
         self.objects[i].edit.base_faces_moved = false;
-        let objects = &mut self.objects;
-        let cad_doc = &mut self.cad_doc;
-        live::edit_drawing_tx(&mut self.editor.session, "应用构件参数", |d| {
+        self.sync_undo_state();
+        let before_len = self.undo_stack_len();
+        let snap = pre.unwrap_or_else(|| self.capture_native_snap());
+        let ok_tx = live::edit_drawing_tx(&mut self.editor.session, "应用构件参数", |d| {
             if is_wall {
-                if let Some(w) = objects[i].wall.as_ref() {
+                if let Some(w) = self.objects[i].wall.as_ref() {
                     let (nl, nr) = (w.faces[0], w.faces[1]);
-                    let res = live::move_wall_face_lines(d, cad_doc.as_mut(), &mut objects[i], nl, nr);
+                    let res = live::move_wall_face_lines(d, self.cad_doc.as_mut(), &mut self.objects[i], nl, nr);
                     match res {
                         Ok(m) => {
-                            objects[i].edit.base_faces_moved = true;
+                            self.objects[i].edit.base_faces_moved = true;
                             face_move_note = Some(m);
                         }
                         Err(e) => {
-                            objects[i].edit.base_faces_moved = false;
+                            self.objects[i].edit.base_faces_moved = false;
                             face_move_note = Some(e);
                         }
                     }
                 }
             }
-            live::sync_object_canvas(d, &mut objects[i]);
+            live::sync_object_canvas(d, &mut self.objects[i]);
             true
         });
+        self.record_edit_undo(ok_tx, before_len, snap);
 
         let face_extra = face_move_note
             .map(|n| format!("；{n}"))
@@ -1798,7 +2035,7 @@ impl PalpaWindow {
             .and_then(|i| self.objects.get(i))
             .and_then(|o| o.layer.clone());
         let mut outcome: Result<usize, String> = Err("画布未就绪".into());
-        let committed = live::edit_drawing_tx(&mut self.editor.session, label, |d| {
+        let committed = palpa_tx!(self, label, |d| {
             outcome = live::apply_layer_cmd(d, self.cad_doc.as_mut(), sel_layer.as_deref(), cmd);
             outcome.is_ok()
         });
@@ -2050,7 +2287,7 @@ impl PalpaWindow {
             return;
         }
         let mut outcome: Result<(usize, usize, usize), String> = Err("画布未就绪".into());
-        let committed = live::edit_drawing_tx(&mut self.editor.session, mode.label(), |d| {
+        let committed = palpa_tx!(self, mode.label(), |d| {
             match crate::ops2d::plan_align(d, &handles, mode) {
                 Ok(moves) => {
                     let (c, n) = crate::ops2d::apply_moves(d, self.cad_doc.as_mut(), &moves);
@@ -2154,7 +2391,7 @@ impl PalpaWindow {
             return;
         }
         let mut outcome: Result<String, String> = Err("画布未就绪".into());
-        let committed = live::edit_drawing_tx(&mut self.editor.session, label, |d| {
+        let committed = palpa_tx!(self, label, |d| {
             let cad = self.cad_doc.as_mut();
             let r = match op {
                 SnapRotation => {
@@ -2211,7 +2448,7 @@ impl PalpaWindow {
             return;
         }
         let mut outcome: Result<String, String> = Err("画布未就绪".into());
-        let committed = live::edit_drawing_tx(&mut self.editor.session, label, |d| {
+        let committed = palpa_tx!(self, label, |d| {
             let cad = self.cad_doc.as_mut();
             let r = match op {
                 tianz_ui::LineOp::ConnectHandrail => crate::ops2d::connect_two_lines(d, cad, &handles, 5000.0),
@@ -2361,7 +2598,7 @@ impl PalpaWindow {
             AskAction::TextHeight => {
                 let handles = self.selected_handles();
                 let mut outcome: Result<String, String> = Err("画布未就绪".into());
-                let committed = live::edit_drawing_tx(&mut self.editor.session, "统一字高", |d| {
+                let committed = palpa_tx!(self, "统一字高", |d| {
                     match crate::ops2d::set_text_heights(d, self.cad_doc.as_mut(), &handles, ask.value) {
                         Ok(n) => {
                             outcome = Ok(format!("统一字高：{n} 个文字字高设为 {:.0} mm（画布与待保存 DWG 同步）", ask.value));
@@ -2493,7 +2730,7 @@ impl PalpaWindow {
         match op {
             IntersectBreak => {
                 let mut outcome: Result<(usize, usize), String> = Err("画布未就绪".into());
-                let committed = live::edit_drawing_tx(&mut self.editor.session, label, |d| {
+                let committed = palpa_tx!(self, label, |d| {
                     match crate::ops2d::split_lines_at_intersections(d, self.cad_doc.as_mut(), &handles) {
                         Ok(v) => {
                             outcome = Ok(v);
@@ -2558,7 +2795,7 @@ impl PalpaWindow {
                     },
                 ));
                 let mut inst_opt = None;
-                let _ = live::edit_drawing_tx(&mut self.editor.session, label, |d| {
+                let _ = palpa_tx!(self, label, |d| {
                     inst_opt = Some(crate::symbols::emit(d, self.cad_doc.as_mut(), "搜索轮廓", hull[0], &prims));
                     true
                 });
@@ -2612,13 +2849,14 @@ impl PalpaWindow {
             self.no_selection_status(label, command, "一条墙（TCH_WALL / TCH_CURTAIN_WALL）");
             return;
         };
-        let o = &self.objects[i];
-        if !matches!(o.class.as_str(), "TCH_WALL" | "TCH_CURTAIN_WALL") {
-            self.status = format!("{label}（{command}）：先选中一条墙（当前选中的是 {}）", o.class);
+        let o_class = self.objects[i].class.clone();
+        let o_handle = self.objects[i].handle.clone();
+        if !matches!(o_class.as_str(), "TCH_WALL" | "TCH_CURTAIN_WALL") {
+            self.status = format!("{label}（{command}）：先选中一条墙（当前选中的是 {o_class}）");
             self.push_history(self.status.clone());
             return;
         }
-        let Some(w) = o.wall.clone() else {
+        let Some(w) = self.objects[i].wall.clone() else {
             self.status = format!("{label}（{command}）：该墙对象没有可用的轴线几何");
             self.push_history(self.status.clone());
             return;
@@ -2642,7 +2880,7 @@ impl PalpaWindow {
             prims.push((layer.clone(), crate::symbols::Prim::Line(a, b)));
         }
         let mut inst_opt = None;
-        let _ = live::edit_drawing_tx(&mut self.editor.session, label, |d| {
+        let _ = palpa_tx!(self, label, |d| {
             inst_opt = Some(crate::symbols::emit(d, self.cad_doc.as_mut(), "墙平行生线", (sx, sy), &prims));
             true
         });
@@ -2650,7 +2888,7 @@ impl PalpaWindow {
             self.sym_instances.push(inst);
             self.status = format!(
                 "平行生线：沿墙 {} 两侧宽（{:.0}/{:.0}）偏移生成 2 条辅助线，两端各出头 {ext:.0} mm（图层 {layer}，标准几何，画布+DWG 同步）",
-                o.handle, w.faces[0], w.faces[1]
+                o_handle, w.faces[0], w.faces[1]
             );
         } else {
             self.status = format!("{label}（{command}）：未执行（画布未就绪）");
@@ -2723,6 +2961,7 @@ impl PalpaWindow {
             self.push_history(self.status.clone());
             return;
         }
+        let undo_pre = self.capture_native_snap();
         // move outline points & fields
         let moved = {
             let o = &mut self.objects[i];
@@ -2785,6 +3024,7 @@ impl PalpaWindow {
         self.log_event(serde_json::json!({
             "kind": "align_column", "column": self.objects[i].handle, "wall": wh, "dx": dx, "dy": dy, "patched": patched
         }));
+        self.record_native_only_undo("柱齐墙边", undo_pre);
         self.push_history(self.status.clone());
     }
 
@@ -2822,7 +3062,7 @@ impl PalpaWindow {
     fn apply_fillet_road(&mut self, radius: f64) {
         let handles = self.selected_handles();
         let mut outcome: Result<String, String> = Err("画布未就绪".into());
-        let committed = live::edit_drawing_tx(&mut self.editor.session, "道路圆角", |d| {
+        let committed = palpa_tx!(self, "道路圆角", |d| {
             match crate::ops2d::fillet_two_lines(d, self.cad_doc.as_mut(), &handles, radius) {
                 Ok(msg) => {
                     outcome = Ok(msg);
@@ -2848,7 +3088,7 @@ impl PalpaWindow {
     fn apply_redline_back(&mut self, dist: f64) {
         let mut outcome: Result<String, String> = Err("画布未就绪".into());
         let mut inst_opt = None;
-        let committed = live::edit_drawing_tx(&mut self.editor.session, "红线退让", |d| {
+        let committed = palpa_tx!(self, "红线退让", |d| {
             let Some((x0, y0, x1, y1)) = crate::tools2d::redline_bbox(d) else {
                 outcome = Err("SITE_REDLINE 图层没有红线（先执行「场地红线」）".into());
                 return false;
@@ -2991,7 +3231,7 @@ impl PalpaWindow {
                 cell(2, n + 1, &format!("{} 个房间", n), 260.0);
                 cell(3, n + 1, &format!("{total_area:.2}"), 280.0);
                 let mut inst_opt = None;
-                let _ = live::edit_drawing_tx(&mut self.editor.session, label, |d| {
+                let _ = palpa_tx!(self, label, |d| {
                     inst_opt = Some(crate::symbols::emit(d, self.cad_doc.as_mut(), "住宅面积表", (x0, top), &prims));
                     true
                 });
@@ -3031,7 +3271,7 @@ impl PalpaWindow {
                     crate::symbols::Prim::Text { x: hull[0].0, y: hull[0].1, h: 320.0, value: "屋顶线（墙轴线凸包）".into() },
                 ));
                 let mut inst_opt = None;
-                let _ = live::edit_drawing_tx(&mut self.editor.session, label, |d| {
+                let _ = palpa_tx!(self, label, |d| {
                     inst_opt = Some(crate::symbols::emit(d, self.cad_doc.as_mut(), "搜屋顶线", hull[0], &prims));
                     true
                 });
@@ -3072,7 +3312,7 @@ impl PalpaWindow {
             }
             ParkingNumber => {
                 let mut outcome: Result<usize, String> = Err("画布未就绪".into());
-                let committed = live::edit_drawing_tx(&mut self.editor.session, label, |d| {
+                let committed = palpa_tx!(self, label, |d| {
                     match crate::tools2d::renumber_parking(d, self.cad_doc.as_mut()) {
                         Ok(n) => {
                             outcome = Ok(n);
@@ -3093,7 +3333,7 @@ impl PalpaWindow {
             }
             ParkingDelete => {
                 let mut outcome: Result<(usize, usize), String> = Err("画布未就绪".into());
-                let committed = live::edit_drawing_tx(&mut self.editor.session, label, |d| {
+                let committed = palpa_tx!(self, label, |d| {
                     let hs = crate::tools2d::layer_entity_handles(d, crate::tools2d::L_PARKING);
                     for h in &hs {
                         d.remove_entity(palpa_cad::doc::Handle(*h));
@@ -3163,7 +3403,7 @@ impl PalpaWindow {
                     crate::symbols::Prim::Text { x: hull[0].0, y: hull[0].1, h: 350.0, value: "建筑轮廓（墙轴线凸包）".into() },
                 ));
                 let mut inst_opt = None;
-                let _ = live::edit_drawing_tx(&mut self.editor.session, label, |d| {
+                let _ = palpa_tx!(self, label, |d| {
                     inst_opt = Some(crate::symbols::emit(d, self.cad_doc.as_mut(), "建筑轮廓", hull[0], &prims));
                     true
                 });
@@ -3237,7 +3477,7 @@ impl PalpaWindow {
                     cell(3, r, &format!("{y:.1}"), 260.0);
                 }
                 let mut inst_opt = None;
-                let _ = live::edit_drawing_tx(&mut self.editor.session, label, |d| {
+                let _ = palpa_tx!(self, label, |d| {
                     inst_opt = Some(crate::symbols::emit(d, self.cad_doc.as_mut(), "坐标表", (x0, top), &prims));
                     true
                 });
@@ -3267,6 +3507,7 @@ impl PalpaWindow {
             self.push_history(self.status.clone());
             return;
         }
+        let undo_pre = self.capture_native_snap();
         idx.sort_by(|&a, &b| {
             let pa = self.objects[a].anchor.unwrap_or((0.0, 0.0));
             let pb = self.objects[b].anchor.unwrap_or((0.0, 0.0));
@@ -3324,6 +3565,7 @@ impl PalpaWindow {
         self.log_event(serde_json::json!({
             "kind": "room_renumber", "rooms": changes.len(), "patched": patched, "skipped": skipped, "failed": failed
         }));
+        self.record_native_only_undo("房间编号重排", undo_pre);
         self.push_history(self.status.clone());
     }
 
@@ -3415,7 +3657,7 @@ impl PalpaWindow {
         let native_handles = o.native_handles.clone();
         let is_new = o.is_new;
 
-        live::edit_drawing_tx(&mut self.editor.session, "删除构件几何", |d| {
+        palpa_tx!(self, "删除构件几何", |d| {
             for h in &canvas_handles {
                 d.remove_entity(palpa_cad::doc::Handle(*h));
             }
@@ -4163,7 +4405,7 @@ impl PalpaWindow {
             let Some(mut job) = self.place_job.take() else { return };
             let before_len = self.objects.len();
             let mut step = PlaceStep::Rejected("未执行".into());
-            live::edit_drawing_tx(&mut self.editor.session, "放置新构件", |d| {
+            palpa_tx!(self, "放置新构件", |d| {
                 step = job.click(
                     (wx, wy),
                     &mut self.objects,
@@ -4574,6 +4816,8 @@ fn main() -> eframe::Result<()> {
         active_kind: initial_kind,
         doc_stash: HashMap::new(),
         file_bridge,
+        undo_native: Vec::new(),
+        redo_native: Vec::new(),
     };
 
     let window_title = format!(

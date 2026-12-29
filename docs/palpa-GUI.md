@@ -413,3 +413,15 @@ python3 tools/arx/winres.py strings out/arx/sys24x64/tch_kerncmd.arx --json out/
 - **P1-E 选中与退出**：`pick_object` 按绘制几何距离（墙面线/洞口框/柱轮廓/踏步）；`TCH_SPACE` 原生边界多边形区域命中仅作兜底（墙/门窗/柱仍优先）；非墙命中在墙距离 + 50 mm 内优先（点门框选中门窗）；空白点击清除选中。
 - **未做**：P0-C 撤销与原生写回同步（undo 栈不含原生文档/对象，仍是下一批第一优先）、关闭确认 Save 分支接管、P1-F 输入反馈、批次 3 布局精简。
 - 测试：`cargo test --workspace` **206 passed / 0 failed / 0 warnings**（+5 新单测）。
+
+### 十二版（2026-12-29）：GUI 易用性批次 2 — P0-C 撤销/重做同步原生写回
+
+按 `docs/GUI-UX-HANDOFF.md` 补上 P0-C，完整记录见 [GUI-UX-ROUND2](GUI-UX-ROUND2.md)：
+
+- **并行原生日志**：`NativeSnap { objects, cad_doc, change_log, native_patch_count, sym_instances }`；每 tab 的 `undo_native` / `redo_native` 与 `DocState.undo/redo` 等长对齐（进 `DocStash` 随页签切换）。
+- **`palpa_tx!` 宏**：30 处 `edit_drawing_tx` 调用点统一走「同步日志 → 取 pre 快照 → 画布事务 → 把 pre 快照挂到新 undo 条目」；tx 之后的原生写回（`after_object_edited`、删除构件、新建原生克隆）同属该条目。3 处只改原生的命令（`apply_native_quick_edit`/`sort_room_numbers`/`align_column_to_wall`）经 `record_native_only_undo` 推同画布 undo 条目并记 pre。
+- **对话框应用前快照**：`show_dialog` 不再自行 `apply_dialog`，通过 `DialogFrame.apply_request` 交回 main，在改 `objects[i]` 之前捕捉原生快照，避免撤销落到「对象已改、原生未改」中间态（`after_object_edited_with_pre`）。
+- **`sync_undo_state`**：`ui()` 开头、`editor.ui()` 后、每次事务内对齐；undo/redo 恢复 `objects/cad_doc/change_log/sym_instances` 并清掉指向旧对象的选中/弹窗；引擎自带条目记 `None`；栈被清或 marks 截断只截日志不恢复。
+- **实机验证** `PALPA_GUI_DEMO=undo_check`：墙参数 260/3600 应用 → Undo → `objects.fields` 与整份 `cad_doc` 回到改前（`undo_ok=true`）、撤销后另存 DWG 重读同 handle 墙面宽度为原值（`disk_undo_ok=true`）→ Redo 回到改后（`redo_ok=true`）→ `PASS`。
+- **边界**：每个可撤销编辑保存一份 `cad_doc` 克隆（样例 ~0.4 MB DWG 可接受，大图多步 undo 吃内存，未设上限以免静默不一致）；`undoctl` marks 仅截断；关闭确认 Save 分支、纯 CADCraft 画布实体的保存披露、P1-F、布局精简仍未做。
+- 测试 **206 passed / 0 failed / 0 warnings**；`TchObject: Clone`、`DialogFrame` 增 `apply_request`（去 `applied`）。
