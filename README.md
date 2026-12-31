@@ -11,7 +11,7 @@ without Windows, AutoCAD or a Tianzheng installation. Built on
 [acadrust](https://github.com/CADcoLabs/acadrust) (MPL-2.0) and modeled after
 the REA (evidence-first) workflow.
 
-Docs: [REA 逆向报告](docs/REA-REPORT.md) · [ARX 反编译报告](docs/ARX-REPORT.md) · [PRD](docs/PRD.md) · [产品方向：Agent 原生 CAD](docs/PRODUCT-agent-cad.md)
+Docs: [使用说明](docs/USAGE.md) · [REA 逆向报告](docs/REA-REPORT.md) · [ARX 反编译报告](docs/ARX-REPORT.md) · [PRD](docs/PRD.md) · [产品方向：Agent 原生 CAD](docs/PRODUCT-agent-cad.md)
 
 ## Status (honest table)
 
